@@ -5,6 +5,7 @@ import importlib
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -54,7 +55,8 @@ class ContractTests(unittest.TestCase):
         damaged.write_bytes(b"bad")
         cases = [
             ("t2", {"image_in": [self.image, self.image]}, "BAD_INPUT_COUNT"),
-            ("t4", {"image_in": [self.image, self.image]}, "BAD_INPUT_COUNT"),
+            ("t4", {"image_in": []}, "BAD_INPUT_COUNT"),
+            ("t4", {"image_in": [self.image] * 17}, "BAD_INPUT_COUNT"),
             ("t2", {"image_in": damaged, "resolution": "768x448"}, "BAD_INPUT"),
             ("t1", {"fps": 30}, "BAD_PARAM"),
             ("t1", {"scheduler": "pika", "steps": 12}, "BAD_PARAM"),
@@ -68,13 +70,37 @@ class ContractTests(unittest.TestCase):
                     out = self.root / ("out.mp4" if tone in ("t1","t2") else "out.png")
                     result = self.flash.play(tone, prompt="test", output=out, **options)
                     self.assertEqual(result["error"]["code"], code, result)
-                    if isinstance(options.get("image_in"), list):
+                    if tone == "t2" and isinstance(options.get("image_in"), list):
                         self.assertRegex(result["error"]["message"], r"2.*1|1.*2")
 
     def test_ref_path_list_and_tuple_all_resolve(self):
         for ref in (self.image, str(self.image), [str(self.image)], (self.image,)):
             with self.subTest(ref=ref):
                 self.assertEqual(self.resolve("t4", image_in=ref)["images"], [str(self.image)])
+
+    def test_t4_accepts_sixteen_ordered_references_and_matches_the_first(self):
+        donor = self.root / "donor.png"
+        Image.new("RGB", (24, 8), "blue").save(donor)
+        references = [self.image] + [donor] * 15
+        resolved = self.resolve("t4", image_in=references)
+        self.assertEqual(resolved["images"], [str(path) for path in references])
+        self.assertEqual((resolved["width"], resolved["height"]), (1024, 2048))
+        schema = self.flash.tone_info("t4")["schema"]
+        array = next(form for form in schema["properties"]["image_in"]["oneOf"] if form.get("type") == "array")
+        self.assertEqual((array["minItems"], array["maxItems"]), (1, 16))
+
+    def test_t4_passes_every_decoded_reference_to_conditioning_in_order(self):
+        import torch
+
+        donor = self.root / "donor.png"
+        Image.new("RGB", (8, 16), "blue").save(donor)
+        run = Mock(rt=SimpleNamespace(torch=torch), image_paths=[self.image, donor],
+                   prompt="Edit <Picture 1> using the color from <Picture 2>.")
+        run.condition.return_value = object(), object()
+        run.decode_frames.return_value = torch.zeros((1, 1, 1, 3))
+        bank.TONES["t4"].play(run)
+        decoded = run.condition.call_args.kwargs["images"]
+        self.assertEqual([image[0, 0, 0].tolist() for image in decoded], [[0., 0., 0.], [0., 0., 1.]])
 
     def test_canvas_limits_and_named_sizes_in_schema_are_enforced(self):
         spec = copy.deepcopy(self.flash._spec("t2"))

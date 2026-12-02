@@ -1,12 +1,10 @@
-"""t4 · H3 图片编辑 —— 同一张 H3-Image 底盘，带 image_1 的参考编辑。
+"""t4 · H3 图片编辑，支持有序的多图参考。
 
-走法与 ComfyUI 的 MiniMaxH3ImageConditioning 完全一致：
-    image_1 既是「要改的那张图」（Qwen 视觉通道，短边 1024），
-    也过 Image-VAE 变成 ref latent（短边 1024–2048）随每一步回灌。
-prompt 里用 <Picture 1> 指代它。
+沿用 ComfyUI 的 MiniMaxH3ImageConditioning。每张图都进入 Qwen 视觉通道，
+也经过 Image VAE 编码为采样所用的参考 latent。提示词中用 <Picture N> 按输入顺序引用。
 
-默认画布跟随输入图的比例与参考尺寸区间（resolution="match"），不保证逐像素等于原图；
-如需指定模型画布，可传 WxH（两轴为 32 的倍数），例如 1376x768。
+默认画布以首图的比例匹配参考尺寸区间（resolution="match"）。
+指定像素尺寸可用 WxH（两轴为 32 的倍数），例如 1376x768。
 """
 
 from __future__ import annotations
@@ -18,27 +16,27 @@ from .h3_contract import h3_tone
 TONE = h3_tone({
     "id": "t4",
     "name": "H3 图片编辑",
-    "purpose": "给一张图加一句指令，按原图结构改画面",
+    "purpose": "用主图和可选的其他参考图生成一张编辑后的图片",
     "output": "image",
     "inputs": {"required": ["prompt", "image_in"], "optional": []},
     "prompt_format": {
         "required": True,
         "name": 'MiniMax H3-Image Edit',
-        "instruction": '必须按官方 H3-Image 编辑规则写成一个连续英文段落：源图/主体定义、目标画面与保留关系、具体修改；使用 <Picture 1>。',
+        "instruction": "按官方 H3-Image 编辑规则写一个连续英文段落。用 <Picture N> 按输入顺序标注主图和各参考图的用途，并描述目标画面、保留内容和具体改动。",
     },
     "controls": {
-        "prompt": {"note": "必须按 H3-Image Edit 指南写一个连续英文段落：源图定义、目标与保留关系、修改细节；使用 <Picture 1>。"},
+        "prompt": {"note": "按 H3-Image Edit 指南写一个连续英文段落。用 <Picture N> 按输入顺序指定各图用途。"},
         "image_in": {
-            "max_items": 1,
+            "max_items": 16,
             "min_items": 1,
-            "note": "单张待编辑图（绝对路径或图像 Artifact，可传 1 个元素的列表）；超出数量会在生成前拒绝",
-            "limits": "Qwen 视觉通道缩到短边 1024，VAE ref latent 缩到短边 1024–2048",
+            "note": "1–16 张图的有序列表，元素为绝对路径或图像 Artifact。单图也可直接传路径或 Artifact。",
+            "limits": "每张图的 Qwen 视觉输入对齐短边 1024，VAE 参考短边为 1024–2048。",
         },
         "resolution": {
             "default": "match",
             "presets": ["match", "1k", "2k", "max", "16:9", "9:16", "1:1", "4:3", "3:4", "WxH"],
-            "limits": "match=保持输入图比例，将短边标准化到 1024–2048 并对齐 32 像素，不保证与输入像素尺寸相同；"
-                      "如需指定画布可用 WxH（两轴均须为 32 的倍数）。1k=1024x1024（单卡 16GB 实测可用）；"
+            "limits": "match=按首图比例，将短边标准化到 1024–2048 并对齐 32 像素。"
+                      "如需指定画布可用 WxH（两轴均须为 32 的倍数）。1k=1024x1024（单图在 16GB 显卡实测可用）。"
                       "2k / max 更吃显存",
         },
         "seed": {"default": None, "limits": "None=随机（结果里回传实际种子）；整数=固定"},
@@ -74,11 +72,12 @@ def play(run):
         prompt = str(run.params.get("prompt_prefix") or "") + prompt
     run.prompt = prompt
 
-    images = [media.load_image(rt, run.image_paths[0])]
+    images = [media.load_image(rt, path) for path in run.image_paths]
 
     cond, latent = run.condition(
         h3.cond_image, run.clip(), vae_image, prompt, run.width, run.height, images=images,
     )
+    del images
     samples = run.sample(run.unet(), cond, latent)
     image = run.decode_frames(vae_image, samples)
     return run.save_image(image[0])

@@ -27,7 +27,9 @@ For each new video prompt, run the `prompt_ref_argv` from `tone-info` with `--qu
 
 ### H3 image prompts
 
-For `t3`, describe the finished image in one or more English paragraphs. Start with its purpose and layout, then describe subjects, their positions and relationships, and the visible style, lighting, and materials. For `t4`, write one English paragraph. Define the supplied image as `<Picture 1>`, describe the intended result and what to preserve, then locate and describe each change. Use `<Subject N>` when source elements need stable labels.
+For `t3`, describe the finished image in one or more English paragraphs. Start with its purpose and layout, then describe subjects, their positions and relationships, and the visible style, lighting, and materials.
+
+For `t4`, put the main image first in `image_in`, followed by any additional references. Write one English paragraph and name each image by its 1-based position as `<Picture N>`. Describe what to preserve from `<Picture 1>` and which attribute each additional picture contributes. Use `<Subject N>` when an element within a picture needs its own label. With `resolution="match"`, the output canvas follows the first picture's aspect ratio.
 
 Quote any on-image text exactly and specify its position, hierarchy, and line breaks. Ask for no lettering when it should be absent, or no additional lettering when editing an image with existing text. Use explicit row and column counts for grids and accurate values and units for charts. Follow the official writing guide for the selected image mode. [Official H3 Image Skill](https://github.com/MiniMax-AI/MiniMax-H3-Image/blob/main/skills/h3-image-prompt-writing/SKILL.md) · [Text-to-image guide](https://github.com/MiniMax-AI/MiniMax-H3-Image/blob/main/skills/h3-image-prompt-writing/references/t2i-en.txt) · [Image-edit guide](https://github.com/MiniMax-AI/MiniMax-H3-Image/blob/main/skills/h3-image-prompt-writing/references/edit-en.txt)
 

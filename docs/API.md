@@ -16,7 +16,7 @@ python -B engine/agent.py tone-info t2
 | `t1` Pika 文生视频 | `prompt` | 带同期声的视频 | T2VA 三段，`integrated_multimodal_description` → `overall_soundscape` → `non_diegetic_music` |
 | `t2` Pika 参考生视频 | `prompt`、`image_in` | 带同期声的视频 | Ref2VA 六段，`subject_definitions` → `summary` → `retention_analysis` → `detailed_description` → `overall_soundscape` → `non_diegetic_music` |
 | `t3` H3 文生图 | `prompt` | 图片 | 完整英文画面描述，先写用途和布局，再写主体和视觉细节 |
-| `t4` H3 图片编辑 | `prompt`、`image_in` | 图片 | 单段英文描述，依次写 `<Picture 1>` 源图、目标画面和具体改动 |
+| `t4` H3 图片编辑 | `prompt`、`image_in` | 图片 | 单段英文描述，用 `<Picture N>` 按输入顺序说明各图用途、目标画面和改动 |
 | `t5` Pika 首帧生视频 | `prompt`、`image_in` | 带同期声的视频 | I2VA 首帧对齐句与 T2VA 三段结构 |
 | `t6` Pika 多参考生视频 | `prompt`、`image_in` | 带同期声的视频 | Ref2VA 六段，图片按输入顺序编号，可选动作视频用 `<Video 1>` |
 | `t7` 视频超分 | `video_in` | RelayVSR 2× | 无需提示词 |
@@ -40,14 +40,25 @@ python -B engine/agent.py prompt-ref t2 --query "product advertising"
 ## 请求参数
 
 - `tone` 和绝对输出路径 `output` 必填。`t1`–`t6` 还需 `prompt`。图片可写 `.png`、`.jpg`、`.jpeg`、`.webp`、`.bmp`，视频可写 `.mp4`、`.mov`、`.mkv`。视频使用 H.264 与 AAC。
-- `t2`、`t4` 和 `t5` 各接收一张图片，`t6` 接收 1–9 张，`t8` 接收 1–4 张有序图片。`image_in` 支持绝对路径、图像 Artifact 或符合数量要求的数组。`t6` 的 `video_in` 可选，`t8` 的 `video_in` 必填，均按 24 fps 取样且至少需 5 帧。所有 Tone 的 `audio_in` 可省略或设为 `null`。`t1`、`t2`、`t5` 和 `t6` 生成同期声，`t7` 和 `t8` 保留源音轨。
+- `t2` 和 `t5` 各接收一张图片，`t4` 接收 1–16 张，`t6` 接收 1–9 张，`t8` 接收 1–4 张有序图片。`image_in` 支持绝对路径、图像 Artifact 或符合数量要求的数组。`t6` 的 `video_in` 可选，`t8` 的 `video_in` 必填，均按 24 fps 取样且至少需 5 帧。所有 Tone 的 `audio_in` 可省略或设为 `null`。`t1`、`t2`、`t5` 和 `t6` 生成同期声，`t7` 和 `t8` 保留源音轨。
 - `seed` 可传整数以复用种子，省略或传 `null` 时随机生成。以实际生成结果中的 `seed` 为准。
 - 视频 `resolution` 支持 `16:9`、`9:16`、`1:1`、`4:3`、`3:4`、`21:9`、`720p` 与自定义 `WxH`。`720p` 等于 `16:9` 的 `1344x768`。自定义画布宽高均以 32 像素为步长，短边至少 256 像素，面积至多为 768 × 1344 像素。
-- 图片 `resolution` 支持 `1k`、`2k`、`max`、`16:9`、`9:16`、`1:1`、`4:3`、`3:4` 与自定义 `WxH`。比例预设以 1024 × 1024 像素为目标面积，并将宽高对齐 32 像素。自定义画布的宽高均为 32 像素的正整数倍，面积至多为 3104 × 3104 像素。`t4` 的 `match` 保持输入比例，将短边限制在 1024–2048 像素并对齐 32 像素。需要指定像素尺寸时用 `WxH`。
+- 图片 `resolution` 支持 `1k`、`2k`、`max`、`16:9`、`9:16`、`1:1`、`4:3`、`3:4` 与自定义 `WxH`。比例预设以 1024 × 1024 像素为目标面积，并将宽高对齐 32 像素。自定义画布的宽高均为 32 像素的正整数倍，面积至多为 3104 × 3104 像素。`t4` 的 `match` 沿用首张输入图的比例，将短边限制在 1024–2048 像素并对齐 32 像素。需要指定像素尺寸时用 `WxH`。
 - H3 生视频的 `duration` 范围为 1–15 秒，缺省为 5 秒，帧率固定为 24 fps。引擎先将 `duration × 24` 舍入为最接近的整数帧，恰逢半帧时取偶数，再向上对齐到 `17n+5`。5 秒请求从 120 帧对齐到 124 帧，交付 124 帧时约为 5.167 秒。图片和视频超分的 `duration`、`fps` 均可省略或填 `null`。
 - H3 生视频默认使用 Pika 固定 sigma、6 步 LCM 和 CFG 1。可用 `sampler="lcm"` 或 `scheduler="pika"` 选择六步配方。旧版采样组合可传 `steps=20, sampler="res_multistep", scheduler="simple"`，选择旧预设时省略的采样器和步数按旧版默认值补齐。图像使用 PDD 六步配方。各 Tone 的有效范围以 `tone-info` 为准。
 
-请求 Schema 描述标准 JSON 值。`x-path`、`x-canvas`、`x-temporal` 和 `x-sampling-policy` 补充宿主文件系统、画布限制、帧网格和采样组合约束，由预检执行。Python 调用也接受 `Path`、单元素参考图元组和契约中声明允许的数值文本。
+请求 Schema 描述标准 JSON 值。`x-path`、`x-canvas`、`x-temporal` 和 `x-sampling-policy` 补充宿主文件系统、画布限制、帧网格和采样组合约束，由预检执行。Python 调用也接受 `Path`、参考图元组和契约中声明允许的数值文本。
+
+`t4` 多图示例。主图排在首位，其余图各自提供一种参考。参考图越多，编码和采样占用的资源越多。
+
+```json
+{
+  "tone": "t4",
+  "image_in": ["D:/shots/portrait.png", "D:/shots/jacket.png", "D:/shots/studio.png"],
+  "prompt": "Keep the person's facial identity and pose from <Picture 1>. Use <Picture 2> for the jacket's fabric and cut, and <Picture 3> for the background and lighting. Combine them in one portrait.",
+  "output": "D:/shots/edited.png"
+}
+```
 
 ## 视频超分
 
