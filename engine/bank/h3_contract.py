@@ -56,7 +56,8 @@ def h3_tone(spec, *, capability, image_role=None):
         canvas["match_short_edge"] = [h3.IMAGE_REF_SHORT_EDGE, h3.IMAGE_REF_VAE_MAX_SHORT_EDGE]
     params = spec["advanced"]
     for key, decl in params.items():
-        decl["type"] = {"steps": "integer", "cfg": "number", "lora_strength": "number"}.get(key, "string")
+        decl["type"] = {"steps": "integer", "cfg": "number", "lora_strength": "number",
+                        "seedream_strength": "number", "detail_strength": "number"}.get(key, "string")
         if "min" in decl:
             decl["coerce_numeric"] = True  # v0.1 accepted numeric text and rounded video steps.
     defaults = {key: decl["default"] for key, decl in params.items()}

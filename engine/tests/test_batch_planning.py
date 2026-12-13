@@ -72,7 +72,7 @@ class BatchPlanningTests(unittest.TestCase):
         hardware = {"gpus": [{"index": 0, "ready": True, "uuid": "GPU-bravo", "free_mib": 15100,
                                "total_mib": 16000}], "active_devices": []}
         profiles = agent.build_device_profiles(hardware)
-        with patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "GPU-bravo"}):
+        with patch.object(os, "environ", {**os.environ, "CUDA_VISIBLE_DEVICES": "GPU-bravo"}):
             decisions, _ = agent.schedule({"device": "cuda:1"}, hardware, profiles, 2)
         self.assertEqual(decisions[0]["selected_device"], "cuda:0")
         self.assertEqual(decisions[0]["configured_device"], "cuda:1")

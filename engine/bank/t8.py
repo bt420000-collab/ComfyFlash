@@ -1,4 +1,6 @@
-"""H3 TARA v1.0 single-clip motion transfer."""
+"""t8 · 海神优先，具体路由见 VIDEO_MODES 和 video_route。动作迁移 tara_pika，按调度器切换 tara_dmd。
+
+H3 TARA v1.0 single-clip motion transfer."""
 
 from importlib import import_module
 import os
@@ -6,6 +8,10 @@ from pathlib import Path
 import sys
 from types import ModuleType
 
+from copy import deepcopy
+
+from .. import haishen
+from . import haishen_contract
 from .. import contracts, h3, media
 from .h3_contract import derived_video_tone
 from .t2 import TONE as REF2VA
@@ -133,3 +139,35 @@ def play(run):
     run.meta["motion_transfer"] = {"mode": "tara", "reference_frames": run.frames,
                                    "source_audio": audio is not None, "attention_backend": backend}
     return run.save_video(run.decode_frames(vae, samples), audio)
+
+
+VIDEO_MODES = {"motion_transfer": ("haishen", "comfy")}
+
+
+def play_haishen(run):
+    return haishen.render(run, references=run.image_paths, reference_video=run.video_path,
+                          motion_transfer=True, reference_image_size=run.params["ref_image_size"])
+
+
+def video_route(mode, backend, *, single_reference=False, cfg=None):
+    spec = deepcopy(TONE)
+    spec.update(mode=mode, engine=backend)
+    if backend == "haishen":
+        spec["haishen_capability"] = "tara_pika"
+        spec.pop("plugins", None)
+        settings = (cfg or {}).get("haishen") or {}
+        assets = settings.get("tara_pika_assets") or {}
+        dmd = settings.get("tara_dmd_assets") or {}
+        spec["haishen_capabilities_by_scheduler"] = {DMD["scheduler"]: "tara_dmd"}
+        spec["models_by_scheduler"] = {DMD["scheduler"]: {
+            "diffusion": dmd.get("diffusion", "haishen_tara_dmd_nvfp4.safetensors"),
+            "dit_base": dmd.get("dit_base", "haishen_tara_dmd_base.safetensors"),
+        }}
+        spec["models"] = {
+            "diffusion": assets.get("diffusion", "haishen_tara_pika_nvfp4.safetensors"),
+            "dit_base": assets.get("dit_base", "haishen_tara_pika_base.safetensors"),
+            "text_encoder": haishen_contract.REFERENCES["models"]["text_encoder"],
+            "vae_video": haishen_contract.REFERENCES["models"]["vae_video"],
+            "vae_audio": haishen_contract.REFERENCES["models"]["vae_audio"],
+        }
+    return spec, play_haishen if backend == "haishen" else play

@@ -13,12 +13,10 @@ python -B engine/agent.py tone-info t2
 
 | Tone | 必需输入 | 产物 | 提示词格式 |
 | --- | --- | --- | --- |
-| `t1` Pika 文生视频 | `prompt` | 带同期声的视频 | T2VA 三段，`integrated_multimodal_description` → `overall_soundscape` → `non_diegetic_music` |
-| `t2` Pika 参考生视频 | `prompt`、`image_in` | 带同期声的视频 | Ref2VA 六段，`subject_definitions` → `summary` → `retention_analysis` → `detailed_description` → `overall_soundscape` → `non_diegetic_music` |
+| `t1` 文字与关键帧生视频 | `prompt` | 带同期声的视频 | 无图用 T2VA，给首帧用 I2VA，按首尾顺序给两图用 FL2VA |
+| `t2` 参考生视频 | `prompt`、1–9 张有序 `image_in` | 带同期声的视频 | Ref2VA 六段。按顺序引用 `<Picture N>`，可选参考视频用 `<Video 1>` |
 | `t3` H3 文生图 | `prompt` | 图片 | 完整英文画面描述，先写用途和布局，再写主体和视觉细节 |
 | `t4` H3 图片编辑 | `prompt`、`image_in` | 图片 | 单段英文描述，用 `<Picture N>` 按输入顺序说明各图用途、目标画面和改动 |
-| `t5` Pika 首帧生视频 | `prompt`、`image_in` | 带同期声的视频 | I2VA 首帧对齐句与 T2VA 三段结构 |
-| `t6` Pika 多参考生视频 | `prompt`、`image_in` | 带同期声的视频 | Ref2VA 六段，图片按输入顺序编号，可选动作视频用 `<Video 1>` |
 | `t7` 视频超分 | `video_in` | RelayVSR 2× | 无需提示词 |
 | `t8` H3 TARA 动作迁移 | `prompt`、`image_in`、`video_in` | 沿用动作视频音轨 | `motion_transfer:` 加 Ref2VA 六段 |
 
@@ -26,12 +24,12 @@ python -B engine/agent.py tone-info t2
 
 ## H3 视频提示词参考
 
-`prompt-ref` 从本机 `engine/skills/h3vmaster.sqlite` 只读提取 MiniMax 官方写作 Skill、模式指南和场景参考，支持 `t1`、`t2`、`t5` 和 `t6`。写新提示词前运行 `tone-info` 给出的 `prompt_ref_argv`，附上场景关键词。首次为该模式写提示词时加 `--full-guide`。
+`prompt-ref` 从本机 `engine/skills/h3vmaster.sqlite` 只读提取 MiniMax 官方写作 Skill、模式指南和场景参考，支持 `t1` 和 `t2` 的视频分支。写新提示词前运行 `tone-info` 中对应分支给出的 `prompt_ref_argv`，附上场景关键词。首次为该模式写提示词时加 `--full-guide`。
 
 将另行取得的兼容 SQLite 库放到上述路径，或用 `--db` 指向现有库。库需提供 `skills` 和 `text_files`，并保留 `h3-prompt-writing/SKILL.md`、`h3-prompt-writing/references/base-en.txt` 与 `h3-prompt-writing/references/ref-en.txt`。视频场景查询只使用 `medium = 'video'` 的已分类条目，也兼容早期纯视频参考库。
 
 ```text
-python -B engine/agent.py prompt-ref t1 --full-guide
+python -B engine/agent.py prompt-ref t1 --mode first_last_frame --full-guide
 python -B engine/agent.py prompt-ref t2 --query "product advertising"
 ```
 
@@ -39,8 +37,8 @@ python -B engine/agent.py prompt-ref t2 --query "product advertising"
 
 ## 请求参数
 
-- `tone` 和绝对输出路径 `output` 必填。`t1`–`t6` 还需 `prompt`。图片可写 `.png`、`.jpg`、`.jpeg`、`.webp`、`.bmp`，视频可写 `.mp4`、`.mov`、`.mkv`。视频使用 H.264 与 AAC。
-- `t2` 和 `t5` 各接收一张图片，`t4` 接收 1–16 张，`t6` 接收 1–9 张，`t8` 接收 1–4 张有序图片。`image_in` 支持绝对路径、图像 Artifact 或符合数量要求的数组。`t6` 的 `video_in` 可选，`t8` 的 `video_in` 必填，均按 24 fps 取样且至少需 5 帧。所有 Tone 的 `audio_in` 可省略或设为 `null`。`t1`、`t2`、`t5` 和 `t6` 生成同期声，`t7` 和 `t8` 保留源音轨。
+- `tone` 和绝对输出路径 `output` 必填。`t1`–`t4` 和 `t8` 还需 `prompt`。图片可写 `.png`、`.jpg`、`.jpeg`、`.webp`、`.bmp`，视频可写 `.mp4`、`.mov`、`.mkv`。视频使用 H.264 与 AAC。
+- `t1` 可省略 `image_in`，给 1 张图时用作首帧，给 2 张图时按首帧、尾帧顺序输入。`t2` 接收 1–9 张参考图，`t4` 接收 1–16 张，`t8` 接收 1–4 张。`image_in` 支持绝对路径、图像 Artifact 或符合数量要求的数组。`t2` 的 `video_in` 可选，`t8` 的 `video_in` 必填，均按 24 fps 取样且至少需 5 帧。`t1`、`t2` 生成同期声，`t7`、`t8` 保留源音轨。
 - `seed` 可传整数以复用种子，省略或传 `null` 时随机生成。以实际生成结果中的 `seed` 为准。
 - 视频 `resolution` 支持 `16:9`、`9:16`、`1:1`、`4:3`、`3:4`、`21:9`、`720p` 与自定义 `WxH`。`720p` 等于 `16:9` 的 `1344x768`。自定义画布宽高均以 32 像素为步长，短边至少 256 像素，面积至多为 768 × 1344 像素。
 - 图片 `resolution` 支持 `1k`、`2k`、`max`、`16:9`、`9:16`、`1:1`、`4:3`、`3:4` 与自定义 `WxH`。比例预设以 1024 × 1024 像素为目标面积，并将宽高对齐 32 像素。自定义画布的宽高均为 32 像素的正整数倍，面积至多为 3104 × 3104 像素。`t4` 的 `match` 沿用首张输入图的比例，将短边限制在 1024–2048 像素并对齐 32 像素。需要指定像素尺寸时用 `WxH`。
@@ -60,9 +58,15 @@ python -B engine/agent.py prompt-ref t2 --query "product advertising"
 }
 ```
 
+### t4 图片编辑预设
+
+默认使用基础编辑配方。设置 `"edit_preset": "seedream_superdetail"` 可按 Seedream、SuperDetail 的顺序叠加两组 LoRA。该预设可选 `seedream_strength`（默认 0.2，范围 0–1）和 `detail_strength`（默认 1.0，范围 0–1.5）。强度设为 0 时跳过对应权重。用 `tone-info t4` 查看 `edit_presets.seedream_superdetail` 下的本地权重路径和就绪状态。
+
 ## 视频超分
 
-`t7` 使用 ComfyUI 自带的 RelayVSR 节点，固定以 Euler / Simple、CFG 1 采样一步，默认 `seed=42`、`detail=1`。输入源视频的绝对路径，沿用源帧率和帧数，随片交付 AAC 音轨（如果源片带音轨）。VFR 源片按标称帧率编码为固定帧率。预检会估算输入和 2× 输出帧所占的内存。
+`t7` 使用 RelayVSR 2×，固定以 Euler / Simple、CFG 1 采样一步，默认 `seed=42`、`detail=1`。`auto` 优先使用海神，连续调用可复用权重。输入源视频的绝对路径，沿用源帧率和帧数，随片交付 AAC 音轨（如果源片带音轨）。VFR 源片按标称帧率编码为固定帧率。预检会估算输入和 2× 输出帧所占的内存。
+
+原生 RelayVSR 需要 8 位 SDR 源片、支持的 GPU 和两份权重。有声输入支持单条标准 AAC 采样率的单声道或立体声音轨。输出 RGB 容量上限为 1 GiB。可精确保留的 MKV 帧率由 `tone-info t7` 返回，MP4 和 MOV 支持相应分数帧率。超出原生范围时 `auto` 可选 Legacy。
 
 `t7` 固定使用 RelayVSR 2×。`upscale_preset` 可省略，旧请求中的 `default` 和 `relayvsr` 都会走同一配方。旧组合超分请求需删除 `upscale_preset` 或改成 `relayvsr`。用 `tone-info t7` 查看配方和权重信息。
 
@@ -82,7 +86,7 @@ python -B engine/agent.py prompt-ref t2 --query "product advertising"
 
 传 `"steps": 8` 或 `"scheduler": "simple"` 可选择 DMD 八步配方，使用 Euler / Simple、CFG 1。将额外的 DMD Turbo LoRA 放入模型目录的 `loras` 子目录。 [DMD Turbo 权重](https://huggingface.co/drbaph/MiniMax-H3-Turbo-Lora-ComfyUI/resolve/main/experimental/minimax_h3_dmd_ref2va_8step_turbo_pruned.safetensors)
 
-PyTorch 提供原生 FlashAttention 时使用 Flash Partitions，否则使用已安装的 Comfy Kitchen 兼容路径。成片元数据会记录使用的注意力后端。BFSNodes 的额外内核下载需要显式开启。
+海神路径使用密集 BF16 时序注意力和对应的 Pika、DMD 派生权重，交付源音轨。`tone-info t8` 在 `sampling_preset_readiness` 分别报告两种配方。Legacy 路径上，PyTorch 提供原生 FlashAttention 时使用 Flash Partitions，否则使用已安装的 Comfy Kitchen 兼容路径。成片元数据会记录使用的注意力后端。BFSNodes 的额外内核下载需要显式开启。
 
 `tone-info t8` 会报告默认配方的两份 LoRA 和 ComfyUI-BFSNodes 的本机状态。经用户确认后可用 `download-models --tone t8 --yes` 补齐默认模型。 [上游 TARA 工作流与提示词指南](https://huggingface.co/Alissonerdx/Minimax-H3-ComfyUI/blob/main/docs/motion-transfer.md) · [BFSNodes](https://github.com/alisson-anjos/ComfyUI-BFSNodes)
 
@@ -146,6 +150,16 @@ with Flash() as flash:
 ```
 
 `Flash.validate_request()` 是兼容入口，成功时返回验证摘要，错误时通过异常报告。`Flash.play()` 和 `Flash.preflight()` 的请求失败返回 `ok: false` 与 `error.code`、`error.message`。常见错误包括缺少输入 `MISSING_INPUT`、图片不可读 `BAD_INPUT`、输入数量错误 `BAD_INPUT_COUNT`、控制项不适用 `UNSUPPORTED_CONTROL`、缺少权重 `MISSING_MODEL`，以及显存不足 `OOM`。`verbose=True` 可在 Python 成功结果附带 `log`，推理错误的 `error.detail` 可包含尾部日志。遇到 `OOM` 时，引擎会清理模型和会话缓存，之后可继续使用同一会话。
+
+### 视频 Tone 的后端选择
+
+配置项 `"tone_backends": {"t1": "auto", "t2": "auto", "t7": "auto", "t8": "auto"}` 让这些 Tone 优先尝试海神。可以通过 `"haishen"` 或 `"comfy"` 固定后端，便于性能对照。登记、`tone-info`、预检和正式执行使用同一个 `--config`。关键帧请求统一使用 `t1`，参考素材请求统一使用 `t2`。输入决定分支，后端由配置和预检决定。
+
+`tone-info` 的 `modes` 按输入分支列出后端、各自的 Schema、模型就绪状态和提示词指南。顶层 Schema 为首选后端摘要，按实际分支和后端的 Schema 构造请求。海神的时长范围为 1–8 秒，可用 `sampling_tier` 选择 `balanced` 或 `fast`。带参考视频的 `t2` 在二进制明确声明 `ref2va_video`、模型就绪且请求符合原生限制时可走海神；旧二进制继续走 Legacy。两路均保留图片顺序、24 fps 视频取样与参考帧网格，输出声音由模型生成。首尾两帧需要海神同时处理两张图。更长镜头和旧采样参数可由合适的 Legacy 分支承接。
+
+自动模式在海神发生可恢复推理错误时，使用相同种子和画布尝试一次兼容的 Legacy 分支。切换前交还显卡，并重新检查输出是否可发布。取消、无兼容分支和明确指定后端的请求直接返回结果。预检、交付元数据及 RSI 记录 `backend`、`mode` 和适用时的 `backend_fallback`。
+
+纯海神配置可省略 `comfyui_root` 并指定共享 H3 模型目录 `comfyui_models_path`。解释器需要 Pillow、PyAV、NumPy、psutil，海神需要 NVIDIA 运行环境、`ffmpeg` 和 `ffprobe`。公开版依赖及下载位置见[海神物料与登记](../AGENTS.md#海神物料与登记)。`"haishen": {"budget_gib": 14}` 可指定引擎显存预算，默认 14；能力查询、Worker 与交付记录使用同一值，预算改变会重建 Worker。使用 Legacy 选路或回退时，在同一配置中填写 ComfyUI 路径，并使用其支持的 Python。
 
 ## CineSpindle 影视项目
 

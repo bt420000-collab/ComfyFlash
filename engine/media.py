@@ -296,6 +296,14 @@ def probe_video(path: str | Path, *, require_audio: bool = False, source_geometr
             details["duration_s"] = round(container.duration / av.time_base, 3)
         if source_geometry:
             details["frame_count"] = stream.frames or None
+            if stream.average_rate:
+                details["frame_rate_ratio"] = [stream.average_rate.numerator, stream.average_rate.denominator]
+            details["attached_picture"] = bool(stream.disposition & av.stream.Disposition.attached_pic)
+            details["component_bits"] = max((component.bits for component in first.format.components), default=8)
+            details["hdr_transfer"] = first.color_trc in (16, 18)
+            if audio_stream_count == 1:
+                details["audio_channels"] = container.streams.audio[0].channels
+                details["audio_sample_rate"] = container.streams.audio[0].rate
             if round((getattr(first, "rotation", 0) or 0) / 90) % 2:
                 details["width"], details["height"] = details["height"], details["width"]
         return {"status": "passed", **details}

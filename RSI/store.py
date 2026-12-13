@@ -302,7 +302,8 @@ def _legacy_run_values(result, *, run_id, tone=None, spec=None, request=None, de
     models = spec.get("models") or {}
     params = request.get("advanced") or {}
     environment = {
-        "platform": platform.platform(),
+        "platform": ("Windows-{}.{}.{}-{}".format(*sys.getwindowsversion()[:3], os.environ.get("PROCESSOR_ARCHITECTURE", "unknown"))
+                     if sys.platform == "win32" else platform.platform()),
         "python": platform.python_version(),
         "device_label": device or result.get("device"),
     }

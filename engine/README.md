@@ -2,13 +2,15 @@
 
 调用示例、请求 Schema、媒体交付与批量结果见 [API 指南](../docs/API.md)。登记和环境配置见[快速开始](../README.md#快速开始)。
 
+Tone 的增减遵循[开发宪法中的划分原则](../CONSTITUTION.md#tone-的划分原则)。
+
 ## 代码入口
 
 | 模块 | 职责 |
 | --- | --- |
 | `engine/agent.py` | 注册本地环境，提供命令行能力发现、预检、调度与生成 |
 | `engine/core.py` | 实现公开的 `Flash`，解析配置，管理模型缓存和请求生命周期 |
-| `engine/bank/` | 发现 `t*.py` 中的 `TONE` 与 `play(run)`，按能力声明生成目录与请求契约 |
+| `engine/bank/` | 每种媒体能力对应一个 Tone，`video_routes.py` 从输入选择 `t1`、`t2` 的模式和后端 |
 | `engine/contracts.py`、`engine/bank/h3_contract.py` | 构建请求 Schema，解析画布、帧数和采样参数 |
 | `engine/runtime.py`、`engine/h3.py` | 绑定本机 ComfyUI 推理模块，组装 H3 条件和 latent |
 | `engine/media.py`、`engine/artifact.py` | 编码、回读验证、观察包与文件发布 |
@@ -23,18 +25,18 @@
 
 注册入口使用 Python 3.10+。推理使用带 H3 支持的 ComfyUI 环境和它的 Python，注册报告会检查 PyTorch、Pillow、NumPy、PyAV、safetensors、comfy-kitchen、psutil 及 CUDA。动态显存依赖当前 PyTorch、NVIDIA 与 AIMDO 接口。基准使用 Windows、Python 3.13.14 和 PyTorch 2.13.0+cu130，详细版本与硬件见[测试报告](../docs/TEST_REPORT.md)。
 
-将本机路径写入 `models/config.json`，可参照[示例配置](../models/config.example.json)。`comfyui_root` 指向包含 `comfy/` 的目录，`comfyui_models_path` 可指定共享模型目录，`model_dirs` 可分别指定 `diffusion_models`、`text_encoders`、`vae` 和 `loras`。六个 Tone 共用或分别引用 9 个模型文件，完整集合约 81.1 GiB。
+将本机路径写入 `models/config.json`，可参照[示例配置](../models/config.example.json)。`comfyui_root` 指向包含 `comfy/` 的目录，`comfyui_models_path` 可指定共享模型目录，`model_dirs` 可分别指定 `diffusion_models`、`text_encoders`、`vae` 和 `loras`。以下 Legacy 基础能力共用或分别引用 9 个模型文件，完整集合约 81.1 GiB。
 
 | 目录 | 权重文件 | Tone |
 | --- | --- | --- |
-| `diffusion_models` | `minimax_h3_fl2va_pruned_int8_convrot.safetensors` | `t1`、`t5` |
-| `diffusion_models` | `minimax_h3_ref2va_pruned_int8_convrot.safetensors` | `t2`、`t6` |
+| `diffusion_models` | `minimax_h3_fl2va_pruned_int8_convrot.safetensors` | `t1` |
+| `diffusion_models` | `minimax_h3_ref2va_pruned_int8_convrot.safetensors` | `t2` |
 | `diffusion_models` | `minimax_h3_image_pruned_int8_convrot.safetensors` | `t3`、`t4` |
-| `text_encoders` | `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` | `t1`–`t6` |
-| `vae` | `minimax_h3_video_vae_int8_convrot.safetensors`、`minimax_h3_audio_vae_fp32.safetensors` | `t1`、`t2`、`t5`、`t6` |
+| `text_encoders` | `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` | `t1`–`t4` |
+| `vae` | `minimax_h3_video_vae_int8_convrot.safetensors`、`minimax_h3_audio_vae_fp32.safetensors` | `t1`、`t2` |
 | `vae` | `minimax_h3_image_vae_fp16.safetensors` | `t3`、`t4` |
-| `loras` | `pika_h3_flex_fl2va_v1_bf16.safetensors` | `t1`、`t5` |
-| `loras` | `pika_h3_flex_ref2va_v1_bf16.safetensors` | `t2`、`t6` |
+| `loras` | `pika_h3_flex_fl2va_v1_bf16.safetensors` | `t1` |
+| `loras` | `pika_h3_flex_ref2va_v1_bf16.safetensors` | `t2` |
 
 `engine/bank/` 中的 Tone 声明是权重映射的来源。`tone-info` 返回每个模型的实际路径和文件状态，注册报告核查支持的模型文件，并提供补齐缺失权重所需的大小、空间和下载命令。权重与 LoRA 按各自许可单独取得，已有模型目录可供引擎只读使用。
 

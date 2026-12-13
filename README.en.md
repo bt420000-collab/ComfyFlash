@@ -4,13 +4,15 @@
 
 ![ComfyFlash artwork showing an AI agent using a local image and video inference engine](docs/assets/comfyflash-home-hero.png)
 
-**v0.2.2** · Local image and video inference for AI agents.
+**v0.3.0** · Local image and video inference for AI agents.
 
-ComfyFlash exposes verified ComfyUI inference recipes as directly callable Tones. Agents select the capability and parameters for each task. One call runs inference on your machine and returns the generated media and its inspection files. The CLI starts on demand and exits when the job finishes. Your agent client may still meter conversation and tool use.
+ComfyFlash exposes native Haishen and Legacy (ComfyUI) workflows as directly callable Tones. Agents select the capability and parameters for each task. One call runs inference on your machine and returns the generated media and its inspection files. The CLI starts on demand and exits when the job finishes. Your agent client may still meter conversation and tool use.
 
 ## Quick start
 
 Give an agent with local command access the **absolute path to ComfyFlash**. It can register the tool, check the runtime, weights and GPUs, and report the available capabilities. Registering against a project installs its agent skill. [Agent registration instructions](AGENTS.md)
+
+> Ask your agent to follow the [Haishen setup checklist](AGENTS.md#海神物料与登记), report missing files, then fetch approved assets from [Haishen Releases](https://github.com/bt420000-collab/Haishen/releases) and the [model repository](https://huggingface.co/moe-kill/ComfyFlash-H3-Haishen). Re-register and verify the selected backend.
 
 You can also register from the repository root:
 
@@ -18,7 +20,7 @@ You can also register from the repository root:
 python -B engine/agent.py register
 ```
 
-Use an existing ComfyUI installation and an NVIDIA CUDA environment that supports H3 inference. Start registration with Python 3.10 or newer. Registration finds a compatible inference interpreter. See the test report for the verified environment. [Test report (Chinese)](docs/TEST_REPORT.md) · [ComfyUI setup](https://docs.comfy.org/installation)
+Use Python 3.10+ and a compatible NVIDIA CUDA environment. For standalone Haishen video generation, set `comfyui_models_path` and `"tone_backends": {"t1":"haishen"}` in `models/config.json` before registration and omit `comfyui_root`. Install Pillow, av, numpy and psutil in the selected interpreter. Set up ComfyUI for Legacy support. Migrate t5 requests to t1 and t6 requests to t2. [Installation guide (Chinese)](ComfyFlash-安装与使用说明.md) See the test report for the verified environment. [Test report (Chinese)](docs/TEST_REPORT.md) · [ComfyUI setup](https://docs.comfy.org/installation)
 
 [Installation video (Chinese)](https://www.bilibili.com/video/BV1oysv6xE3j) · [One-prompt motion recreation and upscaling demo (Chinese)](https://www.bilibili.com/video/BV1421pzuEN7/)
 
@@ -28,12 +30,10 @@ Registration saves local settings to `models/config.json`. Use `--comfyui-root`,
 
 | Tone | Capability | Inputs | Output |
 | --- | --- | --- | --- |
-| `t1` | Pika text to video | Prompt | Video with generated audio |
-| `t2` | Pika reference to video | Prompt and one reference image | Video with generated audio |
+| `t1` | H3 text and keyframes to video | Prompt with optional first and last frames | Video with generated audio |
+| `t2` | H3 reference to video | Prompt, 1–9 reference images, and optional reference video | Video with generated audio |
 | `t3` | H3 text to image | Prompt | Image |
 | `t4` | H3 image editing | Prompt and 1–16 ordered reference images | Image |
-| `t5` | Pika first-frame video | Prompt and one first-frame image | Video with generated audio |
-| `t6` | Pika multi-reference video | Prompt, 1–9 reference images, and an optional motion reference video | Video with generated audio |
 | `t7` | Video upscale | Local source video | RelayVSR 2× with source frame rate and audio |
 | `t8` | H3 TARA motion transfer | Reference pictures, a driving video, and a prompt | Transfers the driving performance and timing, with the source soundtrack |
 

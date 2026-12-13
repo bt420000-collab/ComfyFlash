@@ -10,7 +10,7 @@ from PIL import Image
 import torch
 
 from engine import Flash, agent, media
-from engine.bank import TONES
+from engine.bank import TONES, video_routes
 
 
 class NativeH3ToneTests(unittest.TestCase):
@@ -23,18 +23,19 @@ class NativeH3ToneTests(unittest.TestCase):
         self.flash = Flash({"comfyui_root": str(self.root), "rsi_enabled": False})
         self.addCleanup(self.flash.close)
 
-    def test_t5_declares_a_required_single_first_frame(self):
-        info = self.flash.tone_info("t5")
-        self.assertIn("image_in", info["schema"]["required"])
-        self.assertEqual(info["inputs"]["fields"]["image_in"]["role"], "first_frame")
-        request = dict(tone="t5", prompt="The bird hops.", output=self.root / "out.mp4")
-        self.assertEqual(self.flash.preflight(**request)["error"]["code"], "MISSING_INPUT")
-        result = self.flash.preflight(**request, image_in=[self.first, self.first])
-        self.assertEqual(result["error"]["code"], "BAD_INPUT_COUNT")
+    def test_t1_comfy_first_frame_declares_one_required_image(self):
+        spec = self.flash.tone_info("t1")["modes"]["first_frame"]["backends"]["comfy"]
+        self.assertIn("image_in", spec["schema"]["required"])
+        field = spec["inputs"]["fields"]["image_in"]
+        self.assertEqual((field["role"], field["min_items"], field["max_items"]), ("first_frame", 1, 1))
+        with patch.object(self.flash, "model_path", return_value="mock-model"):
+            result = self.flash.preflight("t1", prompt="The bird hops.", image_in=self.first,
+                                          output=self.root / "out.mp4")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((result["mode"], result["backend"]), ("first_frame", "comfy"))
 
-    def test_t5_passes_the_decoded_image_to_native_first_frame_conditioning(self):
-        if "t5" not in TONES:
-            self.fail("t5 must be discoverable")
+    def test_t1_comfy_passes_the_decoded_image_to_first_frame_conditioning(self):
+        _, render = video_routes.route("t1", "first_frame", "comfy")
         run = Mock(width=768, height=448, frames=39, prompt="The bird hops.",
                    image_paths=[self.first], rt=SimpleNamespace(torch=torch))
         run.condition.side_effect = lambda build, *args, **kwargs: build(run.rt, *args, **kwargs)
@@ -43,7 +44,7 @@ class NativeH3ToneTests(unittest.TestCase):
         execute = Mock(return_value=SimpleNamespace(result=(cond, latent)))
         nodes = SimpleNamespace(MiniMaxH3ImageToVideo=SimpleNamespace(execute=execute))
         with patch.dict("sys.modules", {"comfy_extras.nodes_minimax_h3": nodes}):
-            result = TONES["t5"].play(run)
+            result = render(run)
         inputs = execute.call_args.kwargs
         self.assertEqual(inputs["length"], 39)
         self.assertEqual(inputs["first_frame"].shape, (1, 16, 8, 3))
@@ -95,15 +96,15 @@ class NativeH3ToneTests(unittest.TestCase):
         self.assertEqual(models["lora_turbo"], "minimax_h3_dmd_ref2va_8step_turbo_pruned.safetensors")
         self.assertEqual(self.flash.preflight(**request, scheduler="pika")["error"]["code"], "BAD_PARAM")
 
-    def test_t6_preflight_keeps_order_and_checks_optional_video(self):
-        info = self.flash.tone_info("t6")
+    def test_t2_preflight_keeps_order_and_checks_optional_video(self):
+        info = self.flash.tone_info("t2")
         self.assertEqual(info["inputs"]["fields"]["image_in"]["max_items"], 9)
         self.assertIn("video_in", info["schema"]["properties"])
         self.assertNotIn("video_in", info["schema"]["required"])
         second = self.root / "second.png"
         Image.new("RGB", (8, 16), color="blue").save(second)
         video = self.make_reference_video()
-        request = dict(tone="t6", prompt="Animate <Picture 1> with <Video 1>.",
+        request = dict(tone="t2", prompt="Animate <Picture 1> with <Video 1>.",
                        image_in=[second, self.first], output=self.root / "out.mp4")
         with patch.object(self.flash, "model_path", return_value="mock-model"):
             resolved = self.flash.preflight(**request, video_in=video)["resolved"]
@@ -112,23 +113,24 @@ class NativeH3ToneTests(unittest.TestCase):
             self.assertTrue(self.flash.preflight(**request)["ok"])
         result = self.flash.preflight(**{**request, "image_in": [self.first] * 10})
         self.assertEqual(result["error"]["code"], "BAD_INPUT_COUNT")
-        result = self.flash.preflight(**{**request, "tone": "t2", "image_in": self.first}, video_in=video)
-        self.assertEqual(result["error"]["code"], "UNSUPPORTED_INPUT")
+        with patch.object(self.flash, "model_path", return_value="mock-model"):
+            result = self.flash.preflight(**{**request, "tone": "t2", "image_in": self.first}, video_in=video)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((result["mode"], result["backend"]), ("video_reference", "comfy"))
 
-    def test_t6_rejects_unreadable_or_too_short_references_before_loading_models(self):
+    def test_t2_rejects_unreadable_or_too_short_references_before_loading_models(self):
         video = self.make_reference_video(frames=1, fps=24)
         damaged = self.root / "damage.mp4"
         damaged.write_text("bad", encoding="utf-8")
         for reference in (video, damaged, "relative.mp4", [str(video)]):
             with self.subTest(reference=reference), patch.object(self.flash, "model_path") as model_path:
-                result = self.flash.preflight("t6", prompt="Match motion.", image_in=self.first,
+                result = self.flash.preflight("t2", prompt="Match motion.", image_in=self.first,
                                               video_in=reference, output=self.root / "out.mp4")
                 self.assertEqual(result["error"]["code"], "BAD_INPUT")
                 model_path.assert_not_called()
 
-    def test_t6_passes_ordered_images_and_resampled_video_to_native_conditioning(self):
-        if "t6" not in TONES:
-            self.fail("t6 must be discoverable")
+    def test_t2_comfy_passes_ordered_images_and_resampled_reference_video(self):
+        _, render = video_routes.route("t2", "video_reference", "comfy")
         second = self.root / "second.png"
         Image.new("RGB", (8, 16), color="blue").save(second)
         run = Mock(width=768, height=448, frames=39, prompt="Match motion.",
@@ -140,7 +142,7 @@ class NativeH3ToneTests(unittest.TestCase):
         execute = Mock(return_value=SimpleNamespace(result=(cond, latent)))
         nodes = SimpleNamespace(MiniMaxH3ReferenceToVideo=SimpleNamespace(execute=execute))
         with patch.dict("sys.modules", {"comfy_extras.nodes_minimax_h3": nodes}):
-            TONES["t6"].play(run)
+            render(run)
         inputs = execute.call_args.kwargs
         images = inputs["ref_images"]
         self.assertEqual(list(images), ["ref_image_1", "ref_image_2"])
@@ -157,7 +159,7 @@ class NativeH3ToneTests(unittest.TestCase):
         video = str(self.root / "motion.mp4")
         requests = [
             dict(tone="t1", prompt="Generate motion.", output=video),
-            dict(tone="t6", prompt="Match motion.", image_in=str(self.first),
+            dict(tone="t2", prompt="Match motion.", image_in=str(self.first),
                  video_in=video, output=str(self.root / "final.mp4")),
         ]
         with patch.object(Flash, "model_path", return_value="mock-model"):

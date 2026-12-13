@@ -48,6 +48,8 @@ class Attempt:
 
     def configure(self, spec, req, config):
         self.workload = {
+            "backend": spec.get("engine", "comfy"),
+            **({"mode": spec["mode"]} if spec.get("mode") else {}),
             "tone_version": spec.get("version"), "tone_schema_version": spec.get("schema_version"),
             "models": {role: {"file": Path(name).name} for role, name in spec.get("models", {}).items()},
             "width": req["width"], "height": req["height"], "fps": req.get("fps"), "batch_size": 1,
@@ -131,6 +133,11 @@ class Attempt:
         validation = artifact.get("validation") or result.get("validation") or {}
         timings = {**self.timings, **result.get("timing_s", {}), **artifact.get("timing_s", {})}
         timings["total"] = perf_counter() - self.started
+        fallback = result.get("backend_fallback")
+        if fallback and "elapsed_s" in fallback:
+            timings["backend_attempt"] = timings["total"]
+            timings["total"] += fallback["elapsed_s"]
+        routing = {key: result[key] for key in ("backend_fallback", "backend_fallback_unavailable") if key in result}
         work = {"tone": self.tone, **self.workload}
         runtime = artifact.get("runtime") or result.get("runtime") or {}
         work["runtime_observed"] = {key: runtime.get(key) for key in ("dynamic_vram", "attention_default",
@@ -144,6 +151,7 @@ class Attempt:
             "policy_version": POLICY_VERSION,
             "request_id": self.request_id, "started_at": self.started_at, "tone": self.tone,
             "status": status, "error_code": error, "failure_stage": None if result["ok"] else self.failed,
+            **routing,
             "elapsed_s": round(timings["total"], 4), "workload": work, "device_info": device,
             "workload_fingerprint": fingerprint({"tone": self.tone, **self.workload}),
             "device_fingerprint": fingerprint(device) if self.device else None,
@@ -199,6 +207,8 @@ def summary(record, path):
 def legacy_execution(record, result, request, spec):
     """Keep the established run ID link without placing prompts in the raw telemetry."""
     work = record["workload"]
+    if spec and work.get("models") and (work.get("backend") == "haishen" or spec.get("edit_presets")):
+        spec = {**spec, "models": {role: model["file"] for role, model in work["models"].items()}}
     images = request.get("image_in")
     if images is not None and not isinstance(images, (list, tuple)):
         images = [images]

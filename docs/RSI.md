@@ -111,6 +111,31 @@ store.record_proposal_decision("decode-review", decision="adopted", evidence="re
 
 可通过 `query_policy_versions()`、`query_proposals()` 和 `query_experiments()` 回查。人工决议可登记为 `adopted`、`rejected` 或 `rolled_back`。采纳必须有已关联的实验和回滚版本。回滚须从已采纳状态发起，原采纳证据仍可查询。这里登记的是评审记录。引擎按现有配置和内置策略运行，自动写入执行摘要时会登记内置版本 `engine-v0.2-p1`。试验和实测见 [测试报告](TEST_REPORT.md)。
 
+## 海神引擎更新策略
+
+本机默认海神为 v0.1.11 / `3229e6e`。RSI 已采纳 `haishen-0.1.11-3229e6e-relayvsr-x2`，保留 v0.1.9 / `3287498` 的完整回退包。t2 参考视频和 t8 Pika、DMD 已完成前序采纳。公开版组件以[海神发布页](https://github.com/bt420000-collab/Haishen/releases)为准。
+
+`haishen-rsi-update-v1` 覆盖海神二进制、运行库、模型资产、执行策略和采样档位的变更。Agent 继续通过 `t1`、`t2`、`t7`、`t8` 调用，升级验收沿用 RSI 的策略版本、提案、实验和人工决议。
+
+1. **先登记基线和候选。** 本机以已核验的 `haishen-0.1.6-4c1079f-eco-balanced` 为对照起点。每次更新保留上一个可用的完整引擎包和对应配置。记录二进制版本、构建号、发布清单与 SHA-256、运行库、模型指纹和采样设置。以候选版本登记 `policy_versions`，通过 `parent_version` 和 `rollback_to` 关联基线。用 `add_proposal()` 登记固定样本集、改进目标和可接受的性能波动。
+2. **隔离试跑。** 基线与候选放在各自目录，包含所需运行库。用进程环境变量 `COMFYFLASH_HAISHEN_EXE` 指向对应的可执行文件，使用独立进程和输出路径。先检查 `--version --verbose`、`capabilities` 和 ComfyFlash 预检，再通过 `tone_backends` 固定海神做版本对照。固定输入顺序、提示词、种子、实际分辨率和帧数、设备及并发。记录所改变量，同批次区分首次启动和 Worker 复用。
+3. **验收真实产物。** 回归集覆盖 `t1` 的纯文、首帧、首尾帧，以及 `t2` 的单参考和多参考图，包含常用生产规格和接近候选上限的一组请求。用基线二进制和 `auto` 确认未支持的参考视频分支仍走 Legacy；候选新增 `ref2va_video` 时，再确认候选的该分支走原生路径，并在隔离测试中复现一次真实海神失败后的 Legacy 回退。用 `record_experiment()` 记录原生成功率、故障回退次数、端到端耗时、引擎耗时、可取得的资源峰值和质量复核。回退交付单独统计，耗时包含失败尝试。复核视频可解码、帧数、音轨和关键创作要求，保留样片及结论。
+4. **有证据再切换。** 实际生产镜头的小批量结果、技术交付和作品质量均通过，且性能符合提案中的容差，再登记 `adopted` 并切换。候选未通过时登记 `rejected`。上线后遇到产物损坏、音轨缺失、可复现的崩溃或超出容差的回归，恢复上一可用引擎包及相应配置，启动新进程核验版本并重跑受影响分支，然后登记 `rolled_back`。单次请求可回退的分支继续走 Legacy。首尾两帧分支发生引擎级回归时，恢复已验证的海神版本。
+
+每组配对证据至少关联同库的 `run_id`、成片元数据和可用的海神 trace，并注明冷启动或复用。成功回执与成片旁车的 `engine` 提供版本、构建、采样和 `worker_reused`。回执提供 `backend`、`mode` 和适用的 `backend_fallback`。详细遥测将实际后端和分支放在 `workload` 中。按实际后端识别样本，避免把预期的 Legacy 选路计作海神故障。资源指标缺失时留空。用少量样本作烟测时逐条报告耗时。
+
+当前策略和基线可从已登记配置使用的 RSI 库读取。在仓库根目录执行以下 Python 代码。
+
+```python
+from RSI import RSIStore
+from engine.core import load_config
+
+store = RSIStore(load_config()["_rsi_db_path"])
+for version in ("haishen-rsi-update-v1", "haishen-0.1.6-4c1079f-eco-balanced",
+                "haishen-0.1.7-bc08e51-refvideo-eco-balanced"):
+    print(store.query_policy_versions(policy_version=version))
+```
+
 ## 迁移、备份与恢复
 
 本版 SQLite 存储结构为 v3。首次常规查询、写入或调用 `initialize()` 时创建空库或就地升级旧库。v1 迁移会保留原有 `runs`、`agent_feedback`、记录 ID 和点评关联，旧运行仍可通过 `rsi runs` 查询。迁移不会从旧兼容记录补造 v0.2 尝试摘要。高于当前支持版本的库会报告不兼容。

@@ -4,13 +4,15 @@
 
 ![ComfyFlash 概念图，展示 Agent 调用本地推理引擎生成图片和视频](docs/assets/comfyflash-home-hero.png)
 
-**v0.2.2** · 面向 AI Agent 的本地图片与视频推理工具。
+**v0.3.0** · 面向 AI Agent 的本地图片与视频推理工具。
 
-ComfyFlash 把经过验证的 ComfyUI 推理配方封装成可直接调用的 Tone。Agent 按任务选择能力和参数，图片与视频在本机生成，一次调用即可拿到成品和检查结果。生成无需启动 ComfyUI 服务或访问云端生成 API。Agent 的对话和工具调度仍按客户端计量。
+ComfyFlash 支持海神原生引擎和 Legacy（ComfyUI）后端。每项创作能力都封装为 Agent 可直接调用的 Tone。Agent 按任务选择能力和参数，图片与视频在本机生成，一次调用即可拿到成品和检查结果。生成无需启动 ComfyUI 服务或访问云端生成 API。Agent 的对话和工具调度仍按客户端计量。
 
 ## 快速开始
 
 把 ComfyFlash 的**本地绝对路径**交给有本机命令权限的 Agent。它会按登记说明检查环境、模型和 GPU，回报已就绪的能力。指定项目时会安装该项目的 Agent 技能。完成后，适用任务可默认调用 ComfyFlash。[Agent 登记说明](AGENTS.md)
+
+> 可直接告诉 Agent「请按 [海神物料与登记](AGENTS.md#海神物料与登记) 检查本机，列出缺项，确认后从[海神发布页](https://github.com/bt420000-collab/Haishen/releases)和[模型仓库](https://huggingface.co/moe-kill/ComfyFlash-H3-Haishen)补齐所需文件，重新登记并核实实际后端。」
 
 也可以从仓库根目录手动登记：
 
@@ -18,7 +20,7 @@ ComfyFlash 把经过验证的 ComfyUI 推理配方封装成可直接调用的 To
 python -B engine/agent.py register
 ```
 
-登记需要已有的 ComfyUI 和可运行 H3 的 NVIDIA CUDA 推理环境。用 Python 3.10+ 启动登记即可，登记会查找可用的推理解释器。测试环境与硬件记录见[实测报告](docs/TEST_REPORT.md)。[ComfyUI 安装指南](https://docs.comfy.org/installation)
+使用 Python 3.10+ 和兼容的 NVIDIA CUDA 环境。纯海神可独立运行视频任务，首次登记前请按[安装与使用说明](ComfyFlash-安装与使用说明.md)指定模型目录和后端。需要 Legacy 时再配置 ComfyUI。旧版 t5 和 t6 请求请分别迁移到 t1 和 t2，详见[变更记录](CHANGELOG.md)。测试环境与硬件记录见[实测报告](docs/TEST_REPORT.md)。[ComfyUI 安装指南](https://docs.comfy.org/installation)
 
 [安装视频（哔哩哔哩）](https://www.bilibili.com/video/BV1oysv6xE3j) · [一句话复刻和超清示例](https://www.bilibili.com/video/BV1421pzuEN7/)
 
@@ -28,12 +30,10 @@ python -B engine/agent.py register
 
 | Tone | 功能 | 输入 | 输出 |
 | --- | --- | --- | --- |
-| `t1` | Pika 文生视频 | 提示词 | 带模型同期声的视频 |
-| `t2` | Pika 参考生视频 | 提示词、单张参考图 | 带模型同期声的视频 |
+| `t1` | H3 文字与关键帧生视频 | 提示词、可选首帧和尾帧 | 带模型同期声的视频 |
+| `t2` | H3 参考生视频 | 提示词、1–9 张参考图，可选一段参考视频 | 带模型同期声的视频 |
 | `t3` | H3 文生图 | 提示词 | 图片 |
 | `t4` | H3 图片编辑 | 提示词、1–16 张有序参考图 | 图片 |
-| `t5` | Pika 首帧生视频 | 提示词、首帧图片 | 带模型同期声的视频 |
-| `t6` | Pika 多参考生视频 | 提示词、1–9 张参考图、可选动作视频 | 带模型同期声的视频 |
 | `t7` | 视频超分 | 本地源视频 | RelayVSR 2×，保留源帧率和音轨 |
 | `t8` | H3 TARA 动作迁移 | 参考图、动作视频、提示词 | 按动作视频的表演和时序生成，沿用源音轨 |
 

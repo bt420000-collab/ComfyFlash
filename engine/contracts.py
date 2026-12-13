@@ -111,9 +111,12 @@ def request_schema(spec):
             path = {"type": "string", "minLength": 1, "x-path": "absolute-readable-image"}
             image = {"oneOf": [path, {"type": "object", "required": ["media_type", "path"],
                                      "properties": {"media_type": {"const": "image"}, "path": path}}]}
-            forms = [{"type": "array", "items": image, "minItems": field["min_items"], "maxItems": field["max_items"]}]
+            forms = [{"type": "array", "items": image,
+                      "minItems": max(1, field["min_items"]), "maxItems": field["max_items"]}]
             if field["min_items"] <= 1 <= field["max_items"]:
                 forms.insert(0, image)
+            if key not in inputs["required"]:
+                forms.append({"type": "null"})
             props[key] = {"oneOf": forms, "x-role": field["role"]}
         elif key == "video_in":
             field = inputs["fields"][key]
@@ -149,6 +152,13 @@ def request_schema(spec):
             for preset in fixed_presets
         ]
         schema["x-sampling-policy"] = {**policy, "presets": spec["presets"]}
+    for key, decl in spec.get("advanced", {}).items():
+        if conditions := decl.get("enabled_when"):
+            schema.setdefault("allOf", []).append({
+                "if": {"required": [key]},
+                "then": {"required": list(conditions),
+                         "properties": {name: {"const": choice} for name, choice in conditions.items()}},
+            })
     return schema
 
 
@@ -159,10 +169,14 @@ def schema_hash(schema):
 
 def resolve_advanced(spec, provided):
     decls = spec.get("advanced", {})
-    unknown = provided.keys() - decls.keys()
+    enabled = {key: decl for key, decl in decls.items() if all(
+        provided.get(control, decls[control]["default"]) == choice
+        for control, choice in decl.get("enabled_when", {}).items()
+    )}
+    unknown = provided.keys() - enabled.keys()
     if unknown:
         raise ParamError("UNSUPPORTED_CONTROL", f"{spec['name']} does not accept {', '.join(sorted(unknown))}")
-    params = {k: scalar_value(k, provided.get(k, decl["default"]), decl) for k, decl in decls.items()}
+    params = {k: scalar_value(k, provided.get(k, decl["default"]), decl) for k, decl in enabled.items()}
     policy = spec.get("sampling_policy")
     if not policy:
         return params

@@ -54,7 +54,7 @@ class ContractTests(unittest.TestCase):
         damaged = self.root / "broken.png"
         damaged.write_bytes(b"bad")
         cases = [
-            ("t2", {"image_in": [self.image, self.image]}, "BAD_INPUT_COUNT"),
+            ("t2", {"image_in": [self.image] * 10}, "BAD_INPUT_COUNT"),
             ("t4", {"image_in": []}, "BAD_INPUT_COUNT"),
             ("t4", {"image_in": [self.image] * 17}, "BAD_INPUT_COUNT"),
             ("t2", {"image_in": damaged, "resolution": "768x448"}, "BAD_INPUT"),
@@ -71,7 +71,7 @@ class ContractTests(unittest.TestCase):
                     result = self.flash.play(tone, prompt="test", output=out, **options)
                     self.assertEqual(result["error"]["code"], code, result)
                     if tone == "t2" and isinstance(options.get("image_in"), list):
-                        self.assertRegex(result["error"]["message"], r"2.*1|1.*2")
+                        self.assertRegex(result["error"]["message"], r"10.*9|9.*10")
 
     def test_ref_path_list_and_tuple_all_resolve(self):
         for ref in (self.image, str(self.image), [str(self.image)], (self.image,)):
@@ -101,6 +101,65 @@ class ContractTests(unittest.TestCase):
         bank.TONES["t4"].play(run)
         decoded = run.condition.call_args.kwargs["images"]
         self.assertEqual([image[0, 0, 0].tolist() for image in decoded], [[0., 0., 0.], [0., 0., 1.]])
+
+    def test_t4_style_preset_resolves_optional_loras_without_affecting_default_editing(self):
+        spec = self.flash.tone_info("t4")
+        for row in spec["models"]:
+            path = Path(row["path"])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        request = dict(tone="t4", prompt="Edit the image.", image_in=self.image, output=self.root / "styled.png")
+
+        standard = self.flash.preflight(**request)
+        self.assertTrue(standard["ok"], standard)
+        self.assertNotIn("seedream_strength", standard["resolved"]["advanced"])
+        self.assertFalse(self.flash.tone_info("t4")["edit_presets"]["seedream_superdetail"]["models_ready"])
+
+        missing = self.flash.preflight(**request, edit_preset="seedream_superdetail")
+        self.assertEqual(missing.get("error", {}).get("code"), "MISSING_MODEL")
+        for row in self.flash.tone_info("t4")["edit_presets"]["seedream_superdetail"]["models"]:
+            path = Path(row["path"])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+
+        styled = self.flash.preflight(**request, edit_preset="seedream_superdetail")
+        self.assertTrue(styled["ok"], styled)
+        self.assertEqual(styled["resolved"]["advanced"]["seedream_strength"], 0.2)
+        self.assertEqual(styled["resolved"]["advanced"]["detail_strength"], 1.0)
+        models = self.flash.validate_request(**request, edit_preset="seedream_superdetail")["model_paths"]
+        self.assertEqual(Path(models["lora"]).name, "Seedreamstyle_H3_Resume_6K.safetensors")
+        self.assertEqual(Path(models["lora_turbo"]).name, "minimax_h3_superdetail_v1_r32.safetensors")
+        Path(models["lora"]).unlink()
+        without_style = self.flash.validate_request(**request, edit_preset="seedream_superdetail", seedream_strength=0)
+        self.assertNotIn("lora", without_style["model_paths"])
+        self.assertIn("lora_turbo", without_style["model_paths"])
+        unsupported = self.flash.preflight(**request, detail_strength=0.5)
+        self.assertEqual(unsupported.get("error", {}).get("code"), "UNSUPPORTED_CONTROL")
+
+    def test_t4_style_preset_stacks_loras_on_the_shared_editor(self):
+        import torch
+
+        run = Mock(rt=SimpleNamespace(torch=torch), image_paths=[self.image], prompt="Sharpen the photo.",
+                   params={"edit_preset": "seedream_superdetail", "seedream_strength": 0.1,
+                           "detail_strength": 0.75, "prompt_prefix": "Edit <Picture 1>. "})
+        cond, latent = object(), object()
+        run.condition.return_value = cond, latent
+        run.decode_frames.return_value = torch.zeros((1, 1, 1, 3))
+        base, styled, detailed = object(), object(), object()
+        run.unet.return_value = base
+        run.with_lora.side_effect = [styled, detailed]
+        bank.TONES["t4"].play(run)
+        self.assertEqual(run.prompt, "Edit <Picture 1>. Sharpen the photo.")
+        self.assertEqual([(call.args, call.kwargs) for call in run.with_lora.call_args_list], [
+            ((base,), {"strength": 0.1, "cache_patch": False}),
+            ((styled,), {"role": "lora_turbo", "strength": 0.75, "cache_patch": False}),
+        ])
+        run.sample.assert_called_once_with(detailed, cond, latent)
+
+    def test_retired_image_tone_returns_unknown_tone(self):
+        result = self.flash.preflight("t9", prompt="Edit this image.", image_in=self.image,
+                                      output=self.root / "styled.png")
+        self.assertEqual(result.get("error", {}).get("code"), "UNKNOWN_TONE")
 
     def test_canvas_limits_and_named_sizes_in_schema_are_enforced(self):
         spec = copy.deepcopy(self.flash._spec("t2"))

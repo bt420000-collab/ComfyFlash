@@ -23,7 +23,7 @@ class ProductionApprovalTests(unittest.TestCase):
         self.config = {"comfyui_root": str(self.root), "rsi_enabled": False}
         self.flash = Flash(config=self.config)
         self.addCleanup(self.flash.close)
-        self.request = {"tone": "t5", "prompt": "The subject turns slowly.",
+        self.request = {"tone": "t1", "prompt": "The subject turns slowly.",
                         "image_in": str(self.frame), "output": str(self.project / "shots" / "out.mp4")}
 
     def write(self, path, data):
@@ -76,6 +76,7 @@ class ProductionApprovalTests(unittest.TestCase):
                        "evidence": "The opening face and the table have been checked."},
         }, self.project, self.project / "crops", self.flash.tone_list())
         path = self.write(self.project / "shot.plan.json", plan)
+        self.assertEqual(plan["stages"], {"final": "t1"})
         proof = {"plan": str(path), "stage": "final"}
         with patch.object(self.flash, "_check_models", return_value={}):
             approved = self.flash.preflight(**self.request, production_approval=proof)
@@ -103,6 +104,7 @@ class ProductionApprovalTests(unittest.TestCase):
             "review": {"complex_motion": True, "first_frame_complete": True, "identity_clear": True,
                        "evidence": "The hands and table are visible. The carry and set-down need a dynamic plate."},
         }, self.project, self.project / "crops", self.flash.tone_list())
+        self.assertEqual(plan["stages"], {"motion": "t1", "final": "t2"})
         path = self.write(self.project / "motion.plan.json", plan)
         plate = self.project / "plate.mp4"
         plate.write_bytes(b"example motion")
@@ -112,7 +114,7 @@ class ProductionApprovalTests(unittest.TestCase):
             draft = self.flash.preflight("t1", prompt="Lift the cup", output=self.project / "draft.mp4",
                                          production_approval={"plan": str(path), "stage": "motion"})
             self.assertTrue(draft["ok"])
-            final = {**self.request, "tone": "t6", "image_in": [plan["references"][0]["path"]],
+            final = {**self.request, "tone": "t2", "image_in": [plan["references"][0]["path"]],
                      "video_in": str(plate)}
             proof = {"plan": str(path), "stage": "final"}
             self.assertEqual(self.flash.preflight(**final, production_approval=proof)["error"]["code"],

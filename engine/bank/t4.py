@@ -13,6 +13,8 @@ from .. import h3, media
 
 from .h3_contract import h3_tone
 
+SEEDREAM_SUPERDETAIL = "seedream_superdetail"
+
 TONE = h3_tone({
     "id": "t4",
     "name": "H3 图片编辑",
@@ -61,6 +63,28 @@ TONE = h3_tone({
         "图像 Tone 不使用 duration，传了会直接报错。",
     ],
 }, capability="image_edit", image_role="edit_source")
+TONE["advanced"].update(
+    edit_preset={"type": "string", "default": "default", "choices": ["default", SEEDREAM_SUPERDETAIL],
+                 "note": "默认图片编辑，或选 seedream_superdetail 叠加风格与细节 LoRA。"},
+    seedream_strength={"type": "number", "default": 0.2, "min": 0.0, "max": 1.0, "coerce_numeric": True,
+                       "enabled_when": {"edit_preset": SEEDREAM_SUPERDETAIL},
+                       "note": "Seedream 风格强度，建议 0.1–0.2，0 关闭。"},
+    detail_strength={"type": "number", "default": 1.0, "min": 0.0, "max": 1.5, "coerce_numeric": True,
+                     "enabled_when": {"edit_preset": SEEDREAM_SUPERDETAIL},
+                     "note": "SuperDetail 细节强度，建议 0.6–1.0，0 关闭。"},
+)
+TONE["presets"]["pdd"]["edit_preset"] = "default"
+TONE["presets"][SEEDREAM_SUPERDETAIL] = {
+    **TONE["presets"]["pdd"], "edit_preset": SEEDREAM_SUPERDETAIL,
+    **{key: TONE["advanced"][key]["default"] for key in ("seedream_strength", "detail_strength")},
+}
+TONE["edit_presets"] = {SEEDREAM_SUPERDETAIL: {
+    "models": {
+        "lora": "H3 image/Seedreamstyle_H3_Resume_6K.safetensors",
+        "lora_turbo": "H3 image/minimax_h3_superdetail_v1_r32.safetensors",
+    },
+    "strength_controls": {"lora": "seedream_strength", "lora_turbo": "detail_strength"},
+}}
 
 
 def play(run):
@@ -78,6 +102,10 @@ def play(run):
         h3.cond_image, run.clip(), vae_image, prompt, run.width, run.height, images=images,
     )
     del images
-    samples = run.sample(run.unet(), cond, latent)
+    model = run.unet()
+    if run.params.get("edit_preset") == SEEDREAM_SUPERDETAIL:
+        model = run.with_lora(model, strength=run.params["seedream_strength"], cache_patch=False)
+        model = run.with_lora(model, role="lora_turbo", strength=run.params["detail_strength"], cache_patch=False)
+    samples = run.sample(model, cond, latent)
     image = run.decode_frames(vae_image, samples)
     return run.save_image(image[0])

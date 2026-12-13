@@ -23,16 +23,20 @@ import threading
 import time
 from pathlib import Path
 
-from . import artifact, contracts, h3, media, project_policy, telemetry
+from . import artifact, contracts, h3, haishen, media, project_policy, telemetry
 from .contracts import ParamError
-from .bank import TONES
+from .bank import TONES, video_routes
 from .runtime import Runtime
 
 _ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = _ROOT / "models" / "config.json"
+_ROUTE_ERRORS = {"BAD_DURATION", "BAD_RESOLUTION", "UNSUPPORTED_CONTROL", "MISSING_MODEL",
+                 "MISSING_PLUGIN", "COMFYUI_REQUIRED"}
+_RETRY_ERRORS = {"HAISHEN_MISSING", "HAISHEN_FAILED", "HAISHEN_TIMEOUT", "OOM"}
 
 _MODEL_KINDS = {
     "diffusion": "diffusion_models",
+    "dit_base": "diffusion_models",
     "text_encoder": "text_encoders",
     "vae_video": "vae",
     "vae_audio": "vae",
@@ -47,7 +51,14 @@ _EXECUTION_LOCK = threading.RLock()
 
 
 def _request_spec(spec, request):
-    overrides = spec.get("models_by_scheduler", {}).get(request["advanced"].get("scheduler"))
+    params = request["advanced"]
+    overrides = spec.get("models_by_scheduler", {}).get(params.get("scheduler"))
+    if preset := spec.get("edit_presets", {}).get(params.get("edit_preset")):
+        overrides = {role: name for role, name in preset["models"].items()
+                     if params[preset["strength_controls"][role]] != 0.0}
+    capability = spec.get("haishen_capabilities_by_scheduler", {}).get(params.get("scheduler"))
+    if capability is not None:
+        spec = {**spec, "haishen_capability": capability}
     if overrides:
         return {**spec, "models": {**spec["models"], **overrides}}
     return spec
@@ -61,12 +72,26 @@ def load_config(path=None) -> dict:
     return resolve_config(json.loads(cfg_path.read_text(encoding="utf-8-sig")), cfg_path)
 
 
+def haishen_only(settings) -> bool:
+    selected = settings.get("tone_backends", {})
+    return (not settings.get("comfyui_root") and isinstance(selected, dict)
+            and any(backend in ("haishen", "auto") for backend in selected.values()))
+
+
 def resolve_config(settings, path=None) -> dict:
     cfg = dict(settings)
+    selected = cfg.get("tone_backends", {})
+    if not isinstance(selected, dict) or any(
+        tone not in video_routes.MODES or backend not in ("auto", "comfy", "haishen")
+        for tone, backend in selected.items()
+    ):
+        raise ValueError("tone_backends 支持 t1、t2、t7 和 t8，可选择 auto、comfy 或 haishen")
+    cfg["tone_backends"] = dict(selected)
     root = cfg.get("comfyui_root")
-    if not root:
-        raise ValueError("models/config.json 缺少 comfyui_root（ComfyUI 根目录）")
-    base = cfg.get("comfyui_models_path") or str(Path(root) / "models")
+    base = cfg.get("comfyui_models_path")
+    if not root and not (haishen_only(cfg) and base):
+        raise ValueError("请配置 comfyui_root，纯海神配置需要显式指定 comfyui_models_path")
+    base = base or str(Path(root) / "models")
     dirs = cfg.get("model_dirs") or {}
     cfg["_dirs"] = {
         key: str(dirs.get(key) or Path(base) / key)
@@ -174,7 +199,7 @@ class _Run:
 
     def __init__(self, engine: "Flash", spec: dict, req: dict, attempt=None):
         self.engine = engine
-        self.rt: Runtime = engine.runtime()
+        self.rt: Runtime | None = None if spec.get("engine") == "haishen" else engine.runtime()
         self.spec = spec
         self.req = req
         self.prompt = req["prompt"]
@@ -220,8 +245,11 @@ class _Run:
         with self.attempt.measure("model_load"):
             return self.engine.cached(("vae", path), self.rt.load_vae, path)
 
-    def with_lora(self, model, *, role="lora", cache_patch=True):
-        strength = float(self.params.get("lora_strength", 1.0))
+    def with_lora(self, model, *, role="lora", strength=None, cache_patch=True):
+        if strength is None:
+            strength = float(self.params.get("lora_strength", 1.0))
+        else:
+            strength = float(strength)
         if strength == 0.0:
             return model
         path = self._path(role)
@@ -326,8 +354,8 @@ class _Run:
         if self.video_path:
             role = self.spec["inputs"]["fields"]["video_in"]["role"]
             sources.append({"role": role, "path": self.video_path, "metadata": None})
-        runtime = self.rt.versions()
-        if self.video:
+        runtime = self.rt.versions() if self.rt is not None else {}
+        if self.video and self.rt is not None:
             runtime.update(self.rt.video_acceleration(), decode_offloaded=getattr(self, "_offloaded", False))
         sampling = self.meta.get("sampling", {key: self.params[key] for key in ("steps", "sampler", "scheduler", "cfg")
                                              if key in self.params})
@@ -336,7 +364,7 @@ class _Run:
             provenance["production_approval"] = approval
         return {**self.meta, "tone": self.spec["id"], "tone_version": self.spec.get("version"),
                 "seed": self.seed, "request_id": self.req.get("request_id"), "models": models,
-                "runtime": runtime, "sampling": sampling,
+                "runtime": runtime, "sampling": sampling, **self.engine._route_metadata(self.spec, self.req),
                 "effective_controls": {"prompt": self.prompt, "width": self.width, "height": self.height,
                                        **self.params},
                 "provenance": provenance}
@@ -411,6 +439,7 @@ class Flash:
             self._closed = True
             self._cache.clear()
             self._tick.clear()
+            haishen.release_relay_session(self)
             rt, self._rt = self._rt, None
             if rt is not None:
                 rt.unload()
@@ -481,50 +510,116 @@ class Flash:
     # ------------------------------------------------------------- 发现音色
     def tone_list(self):
         out = []
-        for tone_id, module in TONES.items():
-            spec = module.TONE
+        for tone_id in TONES:
+            spec = self._spec(tone_id)
             fields = spec["inputs"].get("fields", {})
             row = {k: spec.get(k) for k in ("name", "purpose", "output", "inputs", "schema_version",
                                              "version", "tags", "capabilities", "hardware_requirements", "latency_class",
-                                             "prompt_format")}
+                                             "prompt_format", "engine")}
+            row["engine"] = row.get("engine") or "comfy"
             row.update(id=tone_id, tone=tone_id, schema_hash=contracts.schema_hash(contracts.request_schema(spec)),
                        media_inputs=sorted({field["media_type"] for field in fields.values()}),
                        media_outputs=[spec["output"]] + (["audio"] if spec["outputs"].get("audio_required") else []))
+            if tone_id in video_routes.MODES:
+                row["schema_scope"] = "preferred_backend_summary"
+                row["modes"] = spec["modes"]
             out.append(row)
         return out
 
     def tone_info(self, tone: str):
         spec = self._spec(tone)
+        if tone not in video_routes.MODES:
+            return self._tone_details(spec)
+
+        modes = {}
+        preference = self._cfg["tone_backends"].get(tone, "comfy")
+        for mode in video_routes.MODES[tone]:
+            eligible = self._backend_order(tone, mode)
+            backends = {}
+            for backend in ("haishen", "comfy"):
+                route = video_routes.route(tone, mode, backend, cfg=self._cfg)
+                if route:
+                    details = self._tone_details(route[0], probe_engine=backend in eligible)
+                    details["eligible"] = backend in eligible
+                    runtime_ready = details.get("engine_ready", bool(
+                        self._cfg.get("comfyui_root")
+                        and (Path(self._cfg["comfyui_root"]) / "comfy" / "sd.py").is_file()
+                    ))
+                    details["ready"] = (details["models_ready"] and details.get("plugins_ready", True)
+                                        and runtime_ready)
+                    backends[backend] = details
+            selected = next((backend for backend in eligible if backends.get(backend, {}).get("ready")), None)
+            modes[mode] = {"backends": backends, "selected_backend": selected}
+        primary = modes[spec["modes"][0]]["backends"]
+        chosen = spec.get("engine", "comfy")
+        if preference == "auto" and not primary[chosen]["ready"] and primary["comfy"]["ready"]:
+            chosen = "comfy"
+        info = {**primary[chosen], "name": spec["name"], "purpose": spec["purpose"], "inputs": spec["inputs"],
+                "capabilities": spec["capabilities"], "controls": spec["controls"], "modes": modes,
+                "backend_preference": preference, "schema_scope": "preferred_backend_summary",
+                "schema": contracts.request_schema(spec)}
+        info["schema_hash"] = contracts.schema_hash(info["schema"])
+        return info
+
+    def _tone_details(self, spec, *, probe_engine=True):
         info = json.loads(json.dumps(spec, ensure_ascii=False))
         info["schema"] = contracts.request_schema(info)
         info["schema_hash"] = contracts.schema_hash(info["schema"])
+        info["models"] = self._model_dependencies(spec.get("models") or {})
+        info["models_ready"] = all(item["exists"] for item in info["models"])
+        for preset in info.get("edit_presets", {}).values():
+            deps = self._model_dependencies(preset["models"])
+            preset["models"] = deps
+            preset["models_ready"] = info["models_ready"] and all(item["exists"] for item in deps)
+        if spec.get("plugins"):
+            info["plugins"] = self._plugin_dependencies(spec)
+            info["plugins_ready"] = all(item["exists"] for item in info["plugins"])
+        if spec.get("engine") == "haishen":
+            # A native tone runs on the deployed engine component, not on ComfyUI: say which one.
+            try:
+                info["engine"] = (haishen.check_capability(self._cfg, spec["haishen_capability"])
+                                  if probe_engine else {"name": "haishen"})
+                info["engine_ready"] = True if probe_engine else None
+            except haishen.HaishenError as exc:
+                info["engine"] = {"name": "haishen", "error": str(exc), "code": exc.code}
+                info["engine_ready"] = False
+        if spec.get("haishen_capabilities_by_scheduler"):
+            supported = info["engine"].get("capabilities") or []
+            readiness = {}
+            for name, params in spec.get("presets", {}).items():
+                resolved = _request_spec(spec, {"advanced": params})
+                capability = resolved["haishen_capability"]
+                models = self._model_dependencies(resolved["models"])
+                models_ready = all(row["exists"] for row in models)
+                engine_ready = capability in supported if probe_engine else None
+                readiness[name] = {"engine_capability": capability, "models": models,
+                    "models_ready": models_ready, "engine_ready": engine_ready,
+                    "ready": bool(engine_ready and models_ready)}
+            info["sampling_preset_readiness"] = readiness
+        info["backend"] = spec.get("engine", "comfy")
+        info["device"] = self._cfg.get("device", "cuda:0")
+        return info
+
+    def _model_dependencies(self, models):
         deps = []
-        for key, name in (spec.get("models") or {}).items():
-            kind = _MODEL_KINDS[key]
+        for role, name in models.items():
+            kind = _MODEL_KINDS[role]
             path = Path(str(name))
             if not path.is_absolute():
                 path = Path(self._cfg["_dirs"][kind]) / path
             exists = path.is_file()
             deps.append({
-                "role": key,
-                "dir": kind,
-                "file": path.name,
-                "path": str(path),
-                "exists": exists,
-                "status": "available" if exists else "missing",
+                "role": role, "dir": kind, "file": path.name, "path": str(path),
+                "exists": exists, "status": "available" if exists else "missing",
             })
-        info["models"] = deps
-        info["models_ready"] = all(item["exists"] for item in deps)
-        if spec.get("plugins"):
-            info["plugins"] = self._plugin_dependencies(spec)
-            info["plugins_ready"] = all(item["exists"] for item in info["plugins"])
-        info["device"] = self._cfg.get("device", "cuda:0")
-        return info
+        return deps
 
     # ------------------------------------------------------------- 演奏
     def _plugin_dependencies(self, spec):
-        root = Path(self._cfg["comfyui_root"]).expanduser() / "custom_nodes"
-        return [{**item, "path": str(root / item["file"]), "exists": (root / item["file"]).is_file()}
+        configured = self._cfg.get("comfyui_root")
+        root = Path(configured).expanduser() / "custom_nodes" if configured else None
+        return [{**item, "path": str(root / item["file"]) if root else None,
+                 "exists": bool(root and (root / item["file"]).is_file())}
                 for item in spec.get("plugins", ())]
 
     def _check_models(self, spec):
@@ -534,22 +629,29 @@ class Flash:
                 raise ParamError("MISSING_PLUGIN", f"缺少 {item['name']}：{item['path']}。来源 {item['source']}")
         return models
 
+    def _check_request(self, spec, req):
+        if spec.get("engine") != "haishen" and not self._cfg.get("comfyui_root"):
+            raise ParamError("COMFYUI_REQUIRED", f"{spec['id']} 需要配置 ComfyUI 推理目录")
+        paths = self._check_models(spec)
+        if spec.get("engine") == "haishen":
+            haishen.validate_request(self._cfg, spec["haishen_capability"], req)
+        return paths
+
     def validate_request(self, tone=None, prompt=None, image_in=None, audio_in=None, resolution=None,
                          duration=None, seed=None, output=None, verbose=None, *, video_in=None,
                          _planned_images=None, _planned_videos=None, **advanced):
         """Validate without importing the runtime, including known earlier batch outputs."""
         if self._closed:
             raise ParamError("CLOSED", "Flash 已关闭，请重新 with Flash() 后再调用")
-        spec = self._spec(tone)
-        req = self._resolve(spec, prompt, image_in, audio_in, resolution, duration, seed, output, advanced,
-                            planned_images=_planned_images, video_in=video_in, planned_videos=_planned_videos)
-        paths = self._check_models(_request_spec(spec, req))
+        spec, req, _, paths = self._select_request(tone, prompt, image_in, audio_in, resolution, duration,
+                                                   seed, output, advanced, video_in=video_in,
+                                                   planned_images=_planned_images, planned_videos=_planned_videos)
         summary = {key: req.get(key) for key in ("output", "overwrite", "resolution", "width", "height", "seed",
                                                  "requested_duration_s", "requested_frame_count", "aligned_frame_count",
                                                  "fps")}
         if approval := req.get("production_approval"):
             summary["production_approval"] = approval
-        return {"ok": True, "tone": tone, "model_paths": paths, **summary}
+        return {"ok": True, "tone": tone, **self._route_metadata(spec, req), "model_paths": paths, **summary}
 
     def preflight(self, tone, prompt=None, image_in=None, audio_in=None, resolution=None,
                   duration=None, seed=None, output=None, verbose=None, *, video_in=None, **advanced):
@@ -557,13 +659,10 @@ class Flash:
         started = time.time()
         seed_value = None
         try:
-            spec = self._spec(tone)
-            req = self._resolve(spec, prompt, image_in, audio_in, resolution, duration, seed, output, advanced,
-                                video_in=video_in)
-            seed_value = req["seed"]
-            self._check_models(_request_spec(spec, req))
-            return {"ok": True, "tone": tone, "resolved": req}
-        except ParamError as exc:
+            spec, req, _, _ = self._select_request(tone, prompt, image_in, audio_in, resolution, duration,
+                                                   seed, output, advanced, video_in=video_in)
+            return {"ok": True, "tone": tone, **self._route_metadata(spec, req), "resolved": req}
+        except (ParamError, haishen.HaishenError) as exc:
             return self._fail(tone, seed_value, exc, None, started, exc.code)
 
     def play(
@@ -584,7 +683,31 @@ class Flash:
         attempt = telemetry.Attempt(tone, advanced.get("request_id"))
         result = self._play(attempt, tone, prompt, image_in, audio_in, resolution, duration,
                             seed, output, verbose, advanced, video_in=video_in)
+        workload = attempt.workload
+        if (isinstance(tone, str) and self._cfg["tone_backends"].get(tone) == "auto" and workload.get("backend") == "haishen"
+                and result.get("error", {}).get("code") in _RETRY_ERRORS and self._cfg.get("comfyui_root")
+                and workload.get("mode") in video_routes.MODES.get(tone, {})
+                and "comfy" in video_routes.MODES[tone][workload["mode"]]
+                and not advanced.get("overwrite") and not result.get("recoverable_paths")):
+            previous = attempt.finish(result)
+            fallback = {"from": "haishen", "code": result["error"]["code"], "stage": previous["failure_stage"],
+                        "elapsed_s": result["elapsed_s"], "attempt_id": previous["attempt_id"]}
+            retry = telemetry.Attempt(tone, advanced.get("request_id"))
+            canvas = resolution if TONES[tone].TONE.get("upscale_factor") else f"{workload['width']}x{workload['height']}"
+            recovered = self._play(retry, tone, prompt, image_in, audio_in, canvas, duration,
+                                   result["seed"], output, verbose, advanced, video_in=video_in,
+                                   force_backend="comfy", fallback=fallback)
+            if retry.failed == "preflight":
+                result["backend_fallback_unavailable"] = {"backend": "comfy", **recovered["error"]}
+            else:
+                attempt, result = retry, recovered
+                result["elapsed_s"] = round(result["elapsed_s"] + fallback["elapsed_s"], 2)
+                result["backend_fallback"] = fallback
         result.setdefault("device", os.getenv("COMFYFLASH_DEVICE_LABEL") or self._cfg.get("device", "cuda:0"))
+        if backend := attempt.workload.get("backend"):
+            result["backend"] = backend
+        if mode := attempt.workload.get("mode"):
+            result["mode"] = mode
         try:
             record = result["telemetry"] = attempt.finish(result)
             if self._persist_history:
@@ -603,19 +726,18 @@ class Flash:
         return result
 
     def _play(self, attempt, tone, prompt, image_in, audio_in, resolution, duration, seed, output,
-              verbose, advanced, *, video_in=None):
+              verbose, advanced, *, video_in=None, force_backend=None, fallback=None):
         started = time.time()
         seed_value = None
         verbose = self.verbose if verbose is None else bool(verbose)
         try:
             with attempt.measure("preflight"):
-                spec = self._spec(tone)
-                req = self._resolve(spec, prompt, image_in, audio_in, resolution, duration, seed, output, advanced,
-                                    video_in=video_in)
+                spec, req, render, _ = self._select_request(
+                    tone, prompt, image_in, audio_in, resolution, duration, seed, output, advanced,
+                    video_in=video_in, force_backend=force_backend, fallback=fallback, attempt=attempt,
+                )
+                native = spec.get("engine") == "haishen"
                 seed_value = req["seed"]
-                spec = _request_spec(spec, req)
-                attempt.configure(spec, req, self._cfg)
-                self._check_models(spec)
 
             with self._lock:
                 if self._closed:
@@ -623,11 +745,16 @@ class Flash:
                 buf_out, buf_err = _io.StringIO(), _io.StringIO()
                 try:
                     with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
-                        with attempt.measure("runtime_init"):
-                            rt = self.runtime()
-                            attempt.enter_runtime(rt)
-                        with rt.generation():
-                            if not rt.dynamic_vram:
+                        rt = None
+                        if native:
+                            haishen.prepare_card(self)
+                        else:
+                            haishen.release_card(self)
+                            with attempt.measure("runtime_init"):
+                                rt = self.runtime()
+                                attempt.enter_runtime(rt)
+                        with rt.generation() if rt is not None else contextlib.nullcontext():
+                            if rt is not None and not rt.dynamic_vram:
                                 reserve = self._cfg.get(
                                     "reserve_vram_gb", spec.get("reserve_vram_gb", 0.6),
                                 )
@@ -642,20 +769,27 @@ class Flash:
                             except (OSError, ParamError):
                                 pass  # Path and role remain available when a model can't be signed.
                             with attempt.measure("generation"):
-                                path = TONES[tone].play(run)
+                                path = render(run)
                             meta = dict(run.meta)
-                            if run.video:
+                            if run.video and rt is not None:
                                 meta["runtime"] = {**rt.video_acceleration(),
                                                    "decode_offloaded": getattr(run, "_offloaded", False)}
                 except Exception as exc:  # 运行时失败：保留可定位的诊断信息
                     delivery_failed = isinstance(exc, artifact.DeliveryError)
                     cause = (exc.__cause__ or exc) if delivery_failed else exc
-                    oom = ((self._rt is not None and self._rt.is_oom(cause))
+                    oom = ((not native and self._rt is not None and self._rt.is_oom(cause))
                            or "out of memory" in str(cause).lower())
                     if delivery_failed and not oom:
                         raise
                     detail = (buf_err.getvalue() or "") + (buf_out.getvalue() or "")
-                    result = self._fail(tone, seed_value, cause, detail, started, "OOM" if oom else "RUNTIME_ERROR")
+                    # 原生引擎的失败带着自己的错误码，不能被抹成通用运行时错误。
+                    if oom:
+                        code = "OOM"
+                    elif isinstance(cause, haishen.HaishenError):
+                        code = cause.code
+                    else:
+                        code = "RUNTIME_ERROR"
+                    result = self._fail(tone, seed_value, cause, detail, started, code)
                     if result["error"]["code"] == "OOM" and self._rt is not None:
                         exc.__traceback__ = None
                         cause.__traceback__ = None
@@ -678,6 +812,7 @@ class Flash:
                 "elapsed_s": round(time.time() - started, 2),
             }
             result.update(meta)
+            result.update(self._route_metadata(spec, req))
             if "request_id" in req:
                 result["request_id"] = req["request_id"]
             if verbose:
@@ -693,12 +828,76 @@ class Flash:
         except ParamError as exc:
             return self._fail(tone, seed_value, exc, None, started, exc.code)
         except Exception as exc:
-            return self._fail(tone, seed_value, exc, None, started, "ENGINE_ERROR")
+            return self._fail(tone, seed_value, exc, None, started, getattr(exc, "code", "ENGINE_ERROR"))
 
     # ------------------------------------------------------------- 内部
+    @staticmethod
+    def _route_metadata(spec, req):
+        data = {"backend": spec.get("engine", "comfy")}
+        if mode := spec.get("mode"):
+            data["mode"] = mode
+        if fallback := req.get("backend_fallback"):
+            data["backend_fallback"] = fallback
+        return data
+
+    def _backend_order(self, tone, mode, force_backend=None):
+        choice = force_backend or self._cfg["tone_backends"].get(tone)
+        if choice == "auto":
+            return ("haishen", "comfy")
+        if choice:
+            return (choice,)
+        return ("comfy",) if "comfy" in video_routes.MODES[tone][mode] else ("haishen",)
+
+    def _select_request(self, tone, prompt, image_in, audio_in, resolution, duration, seed, output, advanced,
+                        *, video_in=None, planned_images=None, planned_videos=None,
+                        force_backend=None, fallback=None, attempt=None):
+        base = self._spec(tone)
+        mode = None
+        if tone in video_routes.MODES:
+            mode = video_routes.input_mode(tone, image_in, video_in)
+            backends = self._backend_order(tone, mode, force_backend)
+            single = image_in is not None and (not isinstance(image_in, (list, tuple)) or len(image_in) == 1)
+            candidates = [route for backend in backends
+                          if (route := video_routes.route(tone, mode, backend, single_reference=single, cfg=self._cfg))]
+            if not candidates:
+                raise ParamError("UNSUPPORTED_BACKEND", f"{tone} 的 {mode} 分支不支持后端 {', '.join(backends)}")
+        else:
+            candidates = [(base, TONES[str(tone)].play)]
+        failures = []
+        first_workload = None
+        for spec, render in candidates:
+            backend = spec.get("engine", "comfy")
+            if attempt is not None:
+                attempt.workload.update(backend=backend, mode=mode)
+            try:
+                req = self._resolve(spec, prompt, image_in, audio_in, resolution, duration, seed, output, advanced,
+                                    planned_images=planned_images, video_in=video_in, planned_videos=planned_videos)
+                spec = _request_spec(spec, req)
+                if fallback or failures:
+                    req["backend_fallback"] = fallback or {
+                        "from": "haishen", "stage": "preflight", "code": failures[0].code,
+                    }
+                if attempt is not None:
+                    attempt.configure(spec, req, self._cfg)
+                paths = self._check_request(spec, req)
+            except (ParamError, haishen.HaishenError) as exc:
+                if backend != "haishen" or not (isinstance(exc, haishen.HaishenError) or exc.code in _ROUTE_ERRORS):
+                    if failures and attempt is not None:
+                        attempt.workload = first_workload
+                    raise failures[0] if failures else exc
+                failures.append(exc)
+                if attempt is not None:
+                    first_workload = dict(attempt.workload)
+                continue
+            return spec, req, render, paths
+        raise failures[0]
+
     def _spec(self, tone: str) -> dict:
         if tone is None:
             raise ParamError("MISSING_INPUT", "请求缺少 tone")
+        if isinstance(tone, str) and tone in video_routes.MODES:
+            preference = self._cfg["tone_backends"].get(tone)
+            return video_routes.public_spec(tone, "haishen" if preference in ("auto", "haishen") else "comfy", cfg=self._cfg)
         module = TONES.get(str(tone))
         if module is None:
             raise ParamError(
@@ -838,6 +1037,13 @@ class Flash:
                 params["upscale_preset"] = spec["advanced"]["upscale_preset"]["default"]
             width, height, timing = _source_video_geometry(video_info, scale)
             video["source_audio"] = video_info.get("audio_present", False)
+            video["source_audio_stream_count"] = video_info.get("audio_stream_count")
+            video["source_audio_channels"] = video_info.get("audio_channels")
+            video["source_audio_sample_rate"] = video_info.get("audio_sample_rate")
+            video["source_rate_ratio"] = video_info.get("frame_rate_ratio")
+            video["source_attached_picture"] = video_info.get("attached_picture", False)
+            video["source_component_bits"] = video_info.get("component_bits", 8)
+            video["source_hdr_transfer"] = video_info.get("hdr_transfer", False)
         else:
             decl = controls["resolution"]
             res_value = decl["default"] if resolution is None else resolution

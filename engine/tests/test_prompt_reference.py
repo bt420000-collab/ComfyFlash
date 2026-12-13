@@ -102,10 +102,14 @@ class PromptReferenceTests(unittest.TestCase):
         self.assertEqual(info["prompt_ref_argv"][-2:], ["prompt-ref", "t2"])
         self.assertNotIn("prompt_ref_argv", self.call("tone-info", "t3")["info"])
 
-    def test_native_h3_video_tones_use_their_matching_prompt_modes(self):
-        for tone, mode in (("t5", "T2VA and I2VA fields"), ("t6", "Ref2VA fields")):
-            with self.subTest(tone=tone):
+    def test_h3_video_branches_use_their_matching_prompt_modes(self):
+        for tone, mode, content in (("t1", "first_frame", "T2VA and I2VA fields"),
+                                    ("t1", "first_last_frame", "T2VA and I2VA fields"),
+                                    ("t2", "video_reference", "Ref2VA fields")):
+            with self.subTest(tone=tone, mode=mode):
                 info = self.call("tone-info", tone)["info"]
-                self.assertEqual(info["prompt_ref_argv"][-2:], ["prompt-ref", tone])
-                pack = self.call("prompt-ref", tone, "--db", str(self.db))
-                self.assertEqual(pack["references"][0]["text"], mode)
+                argv = info["modes"][mode]["prompt_ref_argv"][-4:]
+                self.assertEqual(argv, ["prompt-ref", tone, "--mode", mode])
+                pack = self.call(*argv, "--db", str(self.db))
+                self.assertEqual((pack["tone"], pack["mode"]), (tone, mode))
+                self.assertEqual(pack["references"][0]["text"], content)

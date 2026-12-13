@@ -323,6 +323,63 @@ class _VideoInspection:
         media._write_contact_sheet(thumbnails, self.last + 1, self.stage["contact_sheet"])
 
 
+def _sample_frames(path, inspection):
+    """Feed the contact sheet with the frames it asks for, decoding the file once."""
+    import av
+
+    wanted = inspection.indices | {inspection.last}
+    stop_after = max(wanted)
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        stream.thread_type = "AUTO"
+        stream.thread_count = 2
+        for index, frame in enumerate(container.decode(video=0)):
+            if index in wanted:
+                inspection.accept(index, frame.to_ndarray(format="rgb24"))
+            if index >= stop_after:
+                break
+
+
+def deliver_video_file(source, path, base_artifact, *, fps, count, width, height,
+                       audio_required=False, inspection_frames=6, overwrite=False):
+    """Publish a video an engine already encoded, without turning it into tensors.
+
+    The engine's own file is the media; this only stages it, checks it the way every delivered
+    video is checked, and builds the inspection images from a handful of sampled frames.
+    """
+    paths = output_paths(path, "video")
+    with _staging(paths, overwrite) as stage:
+        started = perf_counter()
+        shutil.copy2(source, stage["media"])
+        copying_s = perf_counter() - started
+        inspection = _VideoInspection(count, fps, inspection_frames, stage)
+        _sample_frames(stage["media"], inspection)
+        checks, report = _probe_video(stage["media"], count, width, height, fps, audio_required)
+        # There is no encoder input waveform to measure here: the engine wrote the audio itself.
+        report["analysis_source"] = "engine_media_file"
+        inspection.save_sheet()
+        if _read_image_size(stage["last_frame"]) != (width, height):
+            raise ValueError("Last frame dimensions disagree with video")
+        _read_image_size(stage["contact_sheet"])
+        _write_json(stage["audio_report"], report)
+        duration = count / fps
+        warnings = list(inspection.warnings)
+        if report.get("silence"):
+            warnings.append("near_silent_audio")
+        if report.get("clipping"):
+            warnings.append("audio_clipping")
+        requested = base_artifact.get("requested_duration_s")
+        if requested is not None and not math.isclose(duration, requested, abs_tol=1e-9):
+            warnings.append("duration_deviation")
+        result = _base(base_artifact, paths, "video")
+        result["inspection"]["samples"] = inspection.samples
+        result["timing_s"] = {**base_artifact.get("timing_s", {}), "copying": copying_s}
+        result.update(width=width, height=height, duration_s=duration, frame_count=count, fps=fps,
+                      audio=report, validation=_validation(warnings, **checks))
+        _write_json(stage["metadata"], result)
+    return result
+
+
 def deliver_video(frames, path, base_artifact, *, fps, audio=None, audio_required=False,
                   inspection_frames=6, overwrite=False):
     paths = output_paths(path, "video")

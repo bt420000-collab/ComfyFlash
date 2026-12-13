@@ -18,17 +18,16 @@ class RequestPreflightTests(unittest.TestCase):
         self.addCleanup(flash.close)
         return flash
 
-    def test_t2_rejects_multiple_reference_images_before_model_loading(self):
+    def test_t2_rejects_more_than_nine_reference_images_before_model_loading(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
-            first, second = root / "a.png", root / "b.png"
+            first = root / "a.png"
             Image.new("RGB", (64, 64), "red").save(first)
-            Image.new("RGB", (64, 64), "blue").save(second)
             flash = self.make_flash(root)
             with patch.object(flash, "model_path") as model_path:
                 with self.assertRaises(ParamError) as caught:
                     flash.validate_request(
-                        "t2", prompt="animate", image_in=[str(first), str(second)],
+                        "t2", prompt="animate", image_in=[str(first)] * 10,
                         output=str(root / "out.mp4"),
                     )
             self.assertEqual(caught.exception.code, "BAD_INPUT_COUNT")

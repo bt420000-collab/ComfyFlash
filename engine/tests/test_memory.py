@@ -14,7 +14,7 @@ from engine.runtime import Runtime, _pin_device
 
 class MemoryTests(unittest.TestCase):
     def test_pin_respects_visible_ordinals_and_worker_mask(self):
-        with patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "GPU-alpha,GPU-bravo"}):
+        with patch.object(os, "environ", {**os.environ, "CUDA_VISIBLE_DEVICES": "GPU-alpha,GPU-bravo"}):
             _pin_device("cuda:1")
             self.assertEqual(os.environ["CUDA_VISIBLE_DEVICES"], "GPU-bravo")
             _pin_device("cuda:1")

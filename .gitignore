@@ -1,5 +1,6 @@
 /.workbuddy/
 /comfyui-workflows/
+/engine/Haishen/
 /ComfyFlash_H3_v0.1_Agent_Development_Spec.md
 /.agents/skills/comfyflash/
 /.claude/skills/comfyflash/

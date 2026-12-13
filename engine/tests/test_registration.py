@@ -117,7 +117,7 @@ class RegistrationTests(unittest.TestCase):
         args = argparse.Namespace(config=self.args.config, tone=None)
         result = agent.discover(args)
         self.assertTrue(result["ok"])
-        self.assertEqual({tone["tone"] for tone in result["tones"]}, set(TONES))
+        self.assertEqual({tone["tone"] for tone in result["tones"]}, TONES.keys())
         args.tone = "t2"
         info = agent.discover(args)["info"]
         self.assertTrue(Path(info["prompt_guide_ref"]).is_file())
@@ -145,7 +145,7 @@ class RegistrationTests(unittest.TestCase):
         self.assertFalse(any(self.project.iterdir()))
 
     def test_missing_optional_upscale_models_do_not_block_h3_registration(self):
-        self.models_for("t1", "t2", "t3", "t4", "t5", "t6")
+        self.models_for("t1", "t2", "t3", "t4")
         result = self.run_registration()
         self.assertTrue(result["ok"], result)
         upscale = next(item for item in result["functions"] if item["tone"] == "t7")
@@ -182,7 +182,8 @@ class RegistrationTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("git"), "Git is unavailable")
     def test_project_registration_keeps_local_paths_out_of_git(self):
-        subprocess.run(["git", "init", "-q", str(self.project)], check=True, capture_output=True)
+        init = subprocess.run(["git", "init", "-q", str(self.project)], capture_output=True)
+        self.assertEqual(init.returncode, 0, init.stderr.decode(errors="replace"))
         self.models_for(*TONES)
         self.run_registration()
         target = ".agents/skills/comfyflash/SKILL.md"

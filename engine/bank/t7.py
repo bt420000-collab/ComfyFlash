@@ -1,5 +1,10 @@
-"""t7 · RelayVSR ×2 video upscaling."""
+"""t7 · 海神优先，具体路由见 VIDEO_MODES 和 video_route。RelayVSR 两倍超分 relayvsr_x2。
 
+t7 · RelayVSR ×2 video upscaling."""
+
+from copy import deepcopy
+
+from .. import haishen
 from ..contracts import ParamError
 from ..media import VIDEO_EXT
 
@@ -110,3 +115,15 @@ def play(run):
     del frames
     run.meta["upscale_factor"] = factor
     return run.save_video(upscaled, audio)
+
+
+VIDEO_MODES = {"video_upscale": ("haishen", "comfy")}
+
+
+def video_route(mode, backend, *, single_reference=False, cfg=None):
+    spec = deepcopy(TONE)
+    spec.update(mode=mode, engine=backend)
+    if backend == "haishen":
+        spec["haishen_capability"] = "relayvsr_x2"
+        return spec, haishen.render_relayvsr
+    return spec, play

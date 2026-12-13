@@ -1,4 +1,6 @@
-"""t1 · Pika 文生视频 —— H3 fl2va 底盘 + Pika Flex 运动 LoRA，纯文本起手。
+"""t1 · 海神优先，具体路由见 VIDEO_MODES 和 video_route。文字 t2va，首帧与首尾帧 fl2va。首尾帧仅支持海神。
+
+t1 · Pika 文生视频 —— H3 fl2va 底盘 + Pika Flex 运动 LoRA，纯文本起手。
 
 配方来源（本机实测可跑的资产）：
     底盘 diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors
@@ -11,9 +13,13 @@ H3 是音视频联合模型，画面和 32 kHz 同期声一起生成，所以产
 
 from __future__ import annotations
 
-from .. import h3
+from copy import deepcopy
 
-from .h3_contract import h3_tone
+from .. import haishen
+from . import haishen_contract
+from .. import h3, media
+
+from .h3_contract import derived_video_tone, h3_tone
 
 TONE = h3_tone({
     "id": "t1",
@@ -78,3 +84,104 @@ def play(run):
     if frames.shape[0] != frame_count:
         run.meta["frames_note"] = "VAE 解出 {} 帧，期望 {}".format(frames.shape[0], frame_count)
     return run.save_video(frames, audio)
+
+
+FIRST_FRAME = derived_video_tone(
+    TONE, tone_id="t1", name="Pika 首帧生视频",
+    purpose="用单张图片作为首帧条件，生成带同期声的短视频",
+    capability="first_frame_to_video", image_role="first_frame",
+    prompt_format={
+        "required": True, "name": "MiniMax H3 I2VA",
+        "instruction": "先写 I2VA 首帧对齐句，将 <Picture 1> 对齐至 0.00 秒。空一行后写基础模式的三个字段，重点描述后续动作、镜头和声音的变化。",
+    },
+    image_control={"min_items": 1, "max_items": 1,
+                   "note": "首帧图片的绝对路径或图像 Artifact。",
+                   "limits": "模型会把首帧调整到生成画布尺寸，建议让图片和输出画布使用同一宽高比。"},
+    notes=["首帧条件通过 MiniMaxH3ImageToVideo 编码。", "声音由模型联合生成。"],
+)
+
+
+def _condition_first_frame(rt, clip, vae, prompt, width, height, length, first_frame):
+    from comfy_extras.nodes_minimax_h3 import MiniMaxH3ImageToVideo
+
+    return MiniMaxH3ImageToVideo.execute(
+        clip=clip, vae=vae, prompt=prompt, width=width, height=height, length=length,
+        first_frame=first_frame,
+    ).result
+
+
+def play_first_frame(run):
+    first_frame = media.load_image(run.rt, run.image_paths[0])
+    vae = run.vae("vae_video")
+    cond, latent = run.condition(_condition_first_frame, run.clip(), vae, run.prompt, run.width, run.height,
+                                 run.frames, first_frame)
+    return h3.finish_conditioned_video(run, vae, cond, latent)
+
+
+VIDEO_MODES = {"text": ("haishen", "comfy"), "first_frame": ("haishen", "comfy"),
+               "first_last_frame": ("haishen",)}
+_CAPABILITIES = {"text": "text_to_video", "first_frame": "first_frame_to_video",
+                 "first_last_frame": "first_last_frame_to_video"}
+_FRAME_PROMPT = {
+    "required": True, "name": "MiniMax H3 FL2VA",
+    "instruction": "先按官方 FL2VA 句式将 <Picture 1> 对齐至 0.00 秒，将 <Picture 2> 对齐至结尾。"
+                   "空一行后写基础模式的三个字段，重点描述两帧之间的动作、镜头运动和同期声。",
+    "guide": TONE["prompt_guide_ref"],
+}
+
+
+def input_mode(image_in, video_in):
+    if image_in is None:
+        return "text"
+    return "first_last_frame" if isinstance(image_in, (list, tuple)) and len(image_in) > 1 else "first_frame"
+
+
+def play_haishen(run):
+    first, last = (list(run.image_paths) + [None, None])[:2]
+    return haishen.render(run, first_frame=first, last_frame=last)
+
+
+def video_route(mode, backend, *, single_reference=False, cfg=None):
+    legacy, render = (TONE, play) if mode == "text" else (FIRST_FRAME, play_first_frame)
+    prompt = _FRAME_PROMPT if mode == "first_last_frame" else legacy["prompt_format"]
+    if backend == "haishen":
+        spec = deepcopy(haishen_contract.KEYFRAMES)
+        render = play_haishen
+        spec["haishen_capability"] = "fl2va"
+        if mode == "text":
+            spec["inputs"]["required"].remove("image_in")
+            spec["inputs"]["fields"].pop("image_in")
+            spec["controls"].pop("image_in")
+            spec["controls"]["resolution"] = deepcopy(legacy["controls"]["resolution"])
+            spec["haishen_capability"] = "t2va"
+            spec["notes"].pop()  # No image input in text mode.
+        else:
+            count = 1 if mode == "first_frame" else 2
+            role = "first_frame" if count == 1 else "first_last_frame"
+            spec["inputs"]["fields"]["image_in"].update(min_items=count, max_items=count, role=role)
+            spec["controls"]["image_in"].update(min_items=count, max_items=count, note=(
+                "提供 1 张图作为首帧。" if count == 1 else "第 1 张图为首帧，第 2 张图为尾帧。"
+            ))
+    else:
+        spec = deepcopy(legacy)
+    name = "H3 文字与关键帧生视频"
+    purpose = "以指定的首尾帧生成带同期声的视频" if mode == "first_last_frame" else legacy["purpose"]
+    capability = _CAPABILITIES[mode]
+    spec["capabilities"][0] = capability
+    spec["tags"][2] = capability
+    spec.update(name=name, mode=mode, prompt_format=deepcopy(prompt), purpose=purpose)
+    spec["controls"]["prompt"]["note"] = prompt["instruction"]
+    return spec, render
+
+
+def expand_public_spec(spec):
+    shape = haishen_contract.KEYFRAMES
+    spec["purpose"] = "按文字、首帧或首尾帧生成带同期声的视频"
+    spec["inputs"] = deepcopy(shape["inputs"])
+    spec["inputs"]["required"].remove("image_in")
+    spec["inputs"]["optional"].append("image_in")
+    spec["inputs"]["fields"]["image_in"].update(required=False, min_items=0)
+    for key in ("image_in", "video_in"):
+        if key in shape["controls"]:
+            spec["controls"][key] = deepcopy(shape["controls"][key])
+    spec["capabilities"] = list(_CAPABILITIES.values()) + ["joint_audio"]

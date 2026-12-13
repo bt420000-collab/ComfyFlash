@@ -13,8 +13,6 @@ REFERENCE_GUIDE = "h3-prompt-writing/references/ref-en.txt"
 MODE_FILES = {
     "t1": BASE_GUIDE,
     "t2": REFERENCE_GUIDE,
-    "t5": BASE_GUIDE,
-    "t6": REFERENCE_GUIDE,
 }
 SKILL_LIMIT = 4000
 MODE_LIMIT = 3200
@@ -55,13 +53,14 @@ def _matching_skills(db, query, entry):
     return [row[2:] for row in matches[:3]]
 
 
-def _scene_file(db, entry, tone):
+def _scene_file(db, entry, mode):
     """Prefer a writing template or example to the skill's general entry point."""
     choices = []
     preferred, incompatible = {
-        "t1": ("t2va", ("ref2va",)),
-        "t5": ("i2va", ("t2va", "ref2va", "l2va")),
-    }.get(tone, ("ref2va", ("t2va",)))
+        "text": ("t2va", ("ref2va",)),
+        "first_last_frame": ("fl2va", ("i2va", "t2va")),
+        "first_frame": ("i2va", ("t2va", "ref2va", "l2va")),
+    }.get(mode, ("ref2va", ("t2va",)))
     for (path,) in db.execute(
         "SELECT path FROM text_files WHERE skill_entry_path = ? AND path LIKE '%/references/%'",
         (entry,),
@@ -88,13 +87,14 @@ def _excerpt(db, path, scope, limit):
             "truncated": limit is not None and len(text) > limit}
 
 
-def read_pack(tone, *, db_path=None, query=None, entry=None, full_guide=False):
+def read_pack(tone, *, mode=None, db_path=None, query=None, entry=None, full_guide=False):
     path = Path(db_path or DEFAULT_DB).expanduser().resolve()
     result = {"tone": tone, "database": str(path), "available": path.is_file(), "references": [], "matches": []}
     if not result["available"]:
         return result
 
     mode_path = MODE_FILES[tone]
+    scene_mode = mode or ("text" if tone == "t1" else "images")
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
@@ -104,7 +104,7 @@ def read_pack(tone, *, db_path=None, query=None, entry=None, full_guide=False):
         result["matches"] = [{"entry_path": item[0], "name": item[1], "description": (item[2] or "")[:160]}
                              for item in matches]
         if matches:
-            scene_path = _scene_file(db, matches[0][0], tone)
+            scene_path = _scene_file(db, matches[0][0], scene_mode)
             if scene_path not in (mode_path, OFFICIAL_SKILL):
                 result["references"].append(_excerpt(db, scene_path, "scene", SCENE_LIMIT))
     return result

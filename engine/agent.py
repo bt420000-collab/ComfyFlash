@@ -19,16 +19,16 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from engine import Flash, __version__, media, project_policy, prompt_reference, telemetry
+from engine import Flash, __version__, haishen, media, project_policy, prompt_reference, telemetry
 from engine.artifact import output_paths
-from engine.bank import TONES
+from engine.bank import TONES, video_routes
 from engine.bank.h3_contract import H3_PROMPT_GUIDE
-from engine.core import DEFAULT_CONFIG, ParamError, load_config
+from engine.core import DEFAULT_CONFIG, ParamError, haishen_only, load_config
 from engine.device_profile import build_device_profiles, decide_device, nvidia_telemetry
 from engine.setup_checks import (
     ARTIFACTS, BATCH_FREE_RAM_MIB, BATCH_FREE_VRAM_MIB, INSTALL_GUIDE, MODEL_LICENSES,
     choose_python, download_space, download_weight,
-    hardware_report, model_issue, probe_python,
+    hardware_report, model_issue, nvidia_inventory, probe_python,
 )
 
 ENTRY = Path(__file__).resolve()
@@ -100,11 +100,12 @@ def setup_settings(args):
     path = args.config.expanduser().resolve()
     original = read_json(path) if path.is_file() else {}
     settings = dict(original)
-    try:
-        comfy = find_comfyui(args.comfyui_root or settings.get("comfyui_root") or os.getenv("COMFYUI_ROOT"))
-        issue = None
-    except (LookupError, ValueError) as exc:
-        comfy, issue = None, exc
+    comfy = issue = None
+    if args.comfyui_root or not haishen_only(settings):
+        try:
+            comfy = find_comfyui(args.comfyui_root or settings.get("comfyui_root") or os.getenv("COMFYUI_ROOT"))
+        except (LookupError, ValueError) as exc:
+            issue = exc
     if comfy:
         settings["comfyui_root"] = str(comfy)
     override = args.models_path or (not original and os.getenv("COMFYUI_MODELS_PATH"))
@@ -138,7 +139,9 @@ def check_models(settings):
     checked = {}
     problems = {}
     functions = []
-    with Flash(config={**settings, "comfyui_root": settings.get("comfyui_root") or str(ROOT)}) as flash:
+    settings = settings if haishen_only(settings) else {**settings, "comfyui_root": settings.get("comfyui_root") or str(ROOT)}
+    selected = settings.get("tone_backends", {})
+    with Flash(config=settings) as flash:
         for tone in flash.tone_list():
             absent = []
             info = flash.tone_info(tone["tone"])
@@ -157,8 +160,14 @@ def check_models(settings):
                     absent.append(str(path))
                     problems[path]["tones"].append(tone["tone"])
             plugins = [plugin for plugin in info.get("plugins", ()) if not plugin["exists"]]
-            functions.append({**tone, "ready": not absent and not plugins, "models_ready": not absent,
-                              "missing": absent, **({"missing_plugins": plugins} if plugins else {})})
+            function = {**tone, "engine": info["backend"], "ready": not absent and not plugins, "models_ready": not absent,
+                        "missing": absent, **({"missing_plugins": plugins} if plugins else {})}
+            if function["engine"] == "haishen" and (haishen_only(settings) or selected.get(tone["tone"]) in ("auto", "haishen")):
+                function["engine_ready"] = info["engine_ready"]
+                function["ready"] &= info["engine_ready"]
+                if not info["engine_ready"]:
+                    function["engine_error"] = info["engine"]["error"]
+            functions.append(function)
     return functions, list(problems.values())
 
 
@@ -176,16 +185,24 @@ def discover(args):
             info["prompt_guide_ref"] = str((ROOT / info["prompt_guide_ref"]).resolve())
         if args.tone in prompt_reference.MODE_FILES:
             info["prompt_ref_argv"] = [sys.executable, "-B", str(ENTRY), "prompt-ref", args.tone]
+        if isinstance(info.get("modes"), dict):
+            for name, mode in info["modes"].items():
+                mode["prompt_ref_argv"] = [sys.executable, "-B", str(ENTRY), "prompt-ref", args.tone, "--mode", name]
         return {"ok": True, "configured": configured, "info": info}
 
 
 def prompt_ref(args):
+    mode = getattr(args, "mode", None)
+    if mode and mode not in video_routes.MODES.get(args.tone, {}):
+        return {"ok": False, "error": {"code": "UNSUPPORTED_INPUT", "message": f"{args.tone} 没有 {mode} 分支"}}
     try:
-        result = prompt_reference.read_pack(args.tone, db_path=args.db, query=args.query,
+        result = prompt_reference.read_pack(args.tone, mode=mode, db_path=args.db, query=args.query,
                                             entry=args.entry, full_guide=args.full_guide)
     except (OSError, ValueError, sqlite3.Error) as exc:
         return {"ok": False, "prompt_guide_ref": str(GUIDE),
                 "error": {"code": "PROMPT_REFERENCE_ERROR", "message": str(exc)}}
+    if mode:
+        result["mode"] = mode
     return {"ok": True, "prompt_guide_ref": str(GUIDE), **result}
 
 
@@ -256,6 +273,46 @@ def cinespindle_guide() -> Path:
     return guide
 
 
+def probe_haishen(settings, requested=None):
+    """Check native CUDA devices and only the Python dependencies used for media delivery."""
+    python = str(shutil.which(requested) or requested) if requested else sys.executable
+    errors = [f"找不到 {tool}" for tool in ("ffmpeg", "ffprobe") if not shutil.which(tool)]
+    media_tools_ready = not errors
+    available_ram = None
+    try:
+        probe = subprocess.run(
+            [python, "-B", "-c",
+             "import av, numpy, psutil; from PIL import Image; print(psutil.virtual_memory().available // 2**20)"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+        )
+        if probe.returncode:
+            raise ValueError((probe.stderr.strip().splitlines() or ["Python 媒体依赖检查失败"])[-1])
+        available_ram = int(probe.stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        errors.append(str(exc))
+
+    gpus = []
+    inventory = nvidia_inventory()
+    count = len(os.environ["CUDA_VISIBLE_DEVICES"].split(",")) if "CUDA_VISIBLE_DEVICES" in os.environ else len(inventory)
+    for index in range(count):
+        try:
+            physical = haishen.card_index({**settings, "device": f"cuda:{index}"})
+            card = next((card for card in inventory if card["index"] == physical), None)
+            if card is None:
+                continue
+            device = haishen.describe(settings, device=physical)["device"]
+        except haishen.HaishenError as exc:
+            errors.append(str(exc))
+            continue
+        gpus.append({**card, "index": index, "ready": True,
+                     "compute_capability": [int(part) for part in device["compute_capability"].split(".")]
+                     if device.get("compute_capability") else None,
+                     "free_mib": min(card["free_mib"], device["free_bytes"] // 2**20)
+                     if device.get("free_bytes") is not None else card["free_mib"]})
+    return {"path": python, "ready": available_ram is not None and media_tools_ready,
+            "errors": errors, "free_ram_mib": available_ram, "gpus": gpus}
+
+
 def register(args):
     skill = project_skill(args)
     production = {}
@@ -277,11 +334,16 @@ def register(args):
                           "video_workflow_guide": str(cinespindle_guide())}
     config, original, settings, comfy, comfy_issue = setup_settings(args)
     functions, problems = check_models(settings)
+    native_only = haishen_only(settings) and not args.comfyui_root
+    if native_only:
+        selected = {tone for tone, backend in settings["tone_backends"].items() if backend in ("auto", "haishen")}
+        problems = [item for item in problems if selected.intersection(item["tones"])]
     missing = [item for item in problems if "url" in item and not item.get("optional")]
     optional_missing = [item for item in problems if item.get("optional")]
     missing_local = [item for item in problems if "url" not in item]
-    runtime = choose_python(comfy, args.python or settings.get("python"))
-    if not args.python and settings.get("python") and (
+    requested_python = args.python or settings.get("python")
+    runtime = probe_haishen(settings, requested_python) if native_only else choose_python(comfy, requested_python)
+    if not native_only and not args.python and settings.get("python") and (
         not runtime["ready"] or not any(gpu["ready"] for gpu in runtime["gpus"])
     ):
         runtime = choose_python(comfy, None)
@@ -292,10 +354,10 @@ def register(args):
     if hardware["device"] and settings.get("auto_schedule") is not True:
         pin = settings.get("device", f"cuda:{hardware['device']['index']}")
         hardware["summary"] += f" 当前配置固定使用 {pin}。"
-    environment_ready = bool(comfy and runtime["ready"] and hardware["device"])
+    environment_ready = bool((native_only or comfy) and runtime["ready"] and hardware["device"])
     for item in functions:
         item.setdefault("models_ready", item["ready"])
-        item["ready"] = item["ready"] and environment_ready
+        item["ready"] = item["ready"] and environment_ready and (not native_only or item["engine"] == "haishen")
     result = {"ok": False, "config": str(config), "functions": functions, "python": runtime,
               "hardware": hardware, "comfyui_root": str(comfy) if comfy else None}
     if missing_local:
@@ -315,8 +377,9 @@ def register(args):
                 tone: [*fetch, "--tone", tone] for tone in optional_tones
             }
             result["optional_download_argv"] = result["optional_download_argv_by_tone"][optional_tones[0]]
-    if missing or not environment_ready or not any(item["ready"] for item in functions):
-        needs_cuda_build = hardware["detected_gpu_count"] > 0 and not runtime.get("cuda")
+    ready = any(item["ready"] for item in functions if not native_only or item["tone"] in selected)
+    if missing or not environment_ready or not ready:
+        needs_cuda_build = not native_only and hardware["detected_gpu_count"] > 0 and not runtime.get("cuda")
         result.update(
             code="MISSING_MODELS" if environment_ready else "ENVIRONMENT_NOT_READY",
             message="完成报告中的检查项后重新注册。",
@@ -324,7 +387,8 @@ def register(args):
             download_bytes=sum(item["bytes"] for item in missing),
             download_space=download_space(missing), needs_cuda_build=needs_cuda_build,
             needs_path_selection=isinstance(comfy_issue, LookupError),
-            needs_download_confirmation=bool(missing or not comfy or not runtime["ready"] or needs_cuda_build),
+            needs_download_confirmation=bool(missing or (not native_only and (not comfy or not runtime["ready"]))
+                                             or needs_cuda_build),
             install_guide=INSTALL_GUIDE, model_licenses=MODEL_LICENSES if missing else [],
         )
         if missing and not result["needs_path_selection"]:
@@ -461,7 +525,7 @@ def preflight_requests(config, requests):
                         tail = output_paths(output, "video")["last_frame"]
                         planned_images[tail] = (validation["width"], validation["height"])
                     validations.append(validation)
-                except ParamError as exc:
+                except (ParamError, haishen.HaishenError) as exc:
                     failures[position] = {"ok": False, "tone": request.get("tone") if isinstance(request, dict) else None,
                                           "error": {"code": exc.code, "message": str(exc)}}
                 except TypeError as exc:
@@ -539,13 +603,22 @@ def worker_results(args, requests, index, *, safe_memory=False):
     environment["CUDA_VISIBLE_DEVICES"] = device_mask(index, environment.get("CUDA_VISIBLE_DEVICES"))
     environment["COMFYFLASH_DEVICE_LABEL"] = f"cuda:{index}"
     command = [sys.executable, "-B", str(ENTRY), "play", "--config", str(args.config), "--worker"]
+    launch = {}
+    if execution_config := getattr(args, "execution_config", None):
+        command.append("--worker-config-stdin")
+        launch["input"] = json_text(execution_config)
     if safe_memory:
         command.append("--safe-memory")
     for path in paths:
         command.extend(("--request", path))
     results = []
     try:
-        run = subprocess.run(command, env=environment, capture_output=True, encoding="utf-8", errors="replace")
+        if sys.platform == "win32" and getattr(args, "manage_haishen_workers", False):
+            from engine._windows_job import run_worker
+            run = run_worker(command, env=environment, **launch)
+        else:
+            run = subprocess.run(command, env=environment, capture_output=True, encoding="utf-8",
+                                 errors="replace", **launch)
         diagnostics = run.stderr.strip().splitlines()
         for line in run.stdout.splitlines():
             try:
@@ -723,7 +796,7 @@ def play(args):
     paths = args.request if isinstance(args.request, list) else [args.request]
     requests = [read_json(path.expanduser()) for path in paths]
     if getattr(args, "worker", False):
-        config = load_config(args.config)
+        config = json.load(sys.stdin.buffer) if getattr(args, "worker_config_stdin", False) else load_config(args.config)
         if args.safe_memory:
             config.update(disable_pinned_memory=True, disable_comfy_compiler=True)
         elif sys.platform == "win32" and config.get("dynamic_vram", True):
@@ -752,6 +825,7 @@ def play(args):
     cfg = load_config(args.config)
     preferred = cfg.get("device", "cuda:0")
     dry_run = bool(getattr(args, "dry_run", False))
+    native_batch = False
     if dry_run or len(requests) > 1 or cfg.get("auto_schedule") is True:
         checked = preflight_requests(cfg, requests)
         if dry_run:
@@ -764,6 +838,9 @@ def play(args):
             for record in records:
                 record["failure_stage"] = "preflight"
             return finish_cli(batch, cfg, records, requests, results)
+        backends = {item.get("backend") for item in checked["validations"]}
+        native_batch = backends == {"haishen"}
+        args.manage_haishen_workers = "haishen" in backends
     # Keep the launcher's existing CUDA mask and direct path unless auto selection was requested.
     if len(requests) == 1 and (cfg.get("auto_schedule") is not True or preferred == "cpu"):
         inherited = os.getenv("CUDA_VISIBLE_DEVICES")
@@ -782,7 +859,9 @@ def play(args):
         for record in records:
             record["device_selection"] = {"decision_reason": "configured_device", "selected_device": preferred}
         return finish_cli(batch, cfg, records, requests, batch["results"])
-    hardware = hardware_report(probe_python(sys.executable, hardware_only=True), preferred)
+    args.execution_config = cfg
+    probe = (lambda: probe_haishen(cfg)) if native_batch else (lambda: probe_python(sys.executable, hardware_only=True))
+    hardware = hardware_report(probe(), preferred, inventory=native_batch)
     inventory = nvidia_telemetry()
     profiles = build_device_profiles(hardware, inventory=inventory)
     decisions, delay_s = schedule(cfg, hardware, profiles, len(requests), has_dependencies)
@@ -814,6 +893,8 @@ def play(args):
     safe_memory = False
     retry = []
     for position, output in finished.items():
+        if output.get("backend_fallback", {}).get("stage") not in (None, "preflight"):
+            continue
         error = output.get("error", {})
         message = error.get("message", "")
         if host_buffer_error(message):
@@ -822,7 +903,7 @@ def play(args):
         elif len(devices) > 1 and (error.get("code") in {"OOM", "WORKER_MEMORY_ERROR"} or worker_memory_error(message)):
             retry.append((position, paths[position]))
     if retry:
-        refreshed = hardware_report(probe_python(sys.executable, hardware_only=True), preferred)
+        refreshed = hardware_report(probe(), preferred, inventory=native_batch)
         retry_inventory = nvidia_telemetry()
         retry_profiles = build_device_profiles(refreshed, inventory=retry_inventory)
         retry_decisions, _ = schedule(cfg, refreshed, retry_profiles, 1)
@@ -946,6 +1027,7 @@ def main():
         action.add_argument("--config", type=Path, help="用于检查本机模型路径的配置")
     reference = actions.add_parser("prompt-ref", help="读取本地 H3 视频提示词参考")
     reference.add_argument("tone", choices=tuple(prompt_reference.MODE_FILES))
+    reference.add_argument("--mode", help="选择 tone-info 列出的输入分支")
     reference.add_argument("--db", type=Path, help="指定本地 SQLite 参考库")
     reference.add_argument("--full-guide", action="store_true", help="返回当前模式的完整 MiniMax 官方指南")
     selection = reference.add_mutually_exclusive_group()
@@ -958,6 +1040,7 @@ def main():
     render = actions.add_parser("play", help="从 JSON 请求直接生成")
     render.add_argument("--request", type=Path, action="append", required=True, help="可重复传入多个请求")
     render.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    render.add_argument("--worker-config-stdin", action="store_true", help=argparse.SUPPRESS)
     render.add_argument("--safe-memory", action="store_true", help=argparse.SUPPRESS)
     render.add_argument("--dry-run", action="store_true", help="只预检请求和模型依赖，不启动 GPU 推理")
     render.set_defaults(handler=play)
