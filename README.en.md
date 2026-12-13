@@ -4,9 +4,11 @@
 
 ![ComfyFlash artwork showing an AI agent using a local image and video inference engine](docs/assets/comfyflash-home-hero.png)
 
-**v0.3.0** · Local image and video inference for AI agents.
+**v0.3.0** · Generate images and videos on your computer with an AI agent.
 
-ComfyFlash exposes native Haishen and Legacy (ComfyUI) workflows as directly callable Tones. Agents select the capability and parameters for each task. One call runs inference on your machine and returns the generated media and its inspection files. The CLI starts on demand and exits when the job finishes. Your agent client may still meter conversation and tool use.
+Describe what you want to do, such as turning a photo into a video, editing an image, or upscaling a video by 2×. Your agent selects the tools and settings, runs ComfyFlash locally, and returns the finished media and inspection results.
+
+ComfyFlash supports the native Haishen engine and the Legacy (ComfyUI) backend. Generation runs without a ComfyUI server and uses no cloud image or video generation APIs. Your agent client may still charge for conversations and tool calls.
 
 ## Quick start
 

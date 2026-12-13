@@ -4,9 +4,11 @@
 
 ![ComfyFlash 概念图，展示 Agent 调用本地推理引擎生成图片和视频](docs/assets/comfyflash-home-hero.png)
 
-**v0.3.0** · 面向 AI Agent 的本地图片与视频推理工具。
+**v0.3.0** · 让 AI Agent 在你的电脑上生成图片和视频。
 
-ComfyFlash 支持海神原生引擎和 Legacy（ComfyUI）后端。每项创作能力都封装为 Agent 可直接调用的 Tone。Agent 按任务选择能力和参数，图片与视频在本机生成，一次调用即可拿到成品和检查结果。生成无需启动 ComfyUI 服务或访问云端生成 API。Agent 的对话和工具调度仍按客户端计量。
+你可以用自然语言告诉 Agent 想做什么，比如用一张照片生成视频、修改图片，或将视频的宽和高各放大到原来的两倍。Agent 会选择相应的功能和参数，调用 ComfyFlash 在本机完成任务，并返回成品和检查结果。
+
+ComfyFlash 支持海神原生引擎和 Legacy（ComfyUI）后端。生成时无需启动 ComfyUI 服务，也不会调用云端图片或视频生成 API。Agent 的对话和工具调用仍可能产生费用，具体取决于你使用的客户端。
 
 ## 快速开始
 
